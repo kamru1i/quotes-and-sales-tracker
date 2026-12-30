@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { RefreshCw, ArrowUpCircle, X } from 'lucide-react';
 import type { Update } from '@tauri-apps/plugin-updater';
+import { isTauriEnv, invokeTauri } from '@/utils/tauri';
 
 export default function AppUpdater() {
   const [updateAvailable, setUpdateAvailable] = useState(false);
@@ -19,7 +20,7 @@ export default function AppUpdater() {
       const handleKeyDown = (e: KeyboardEvent) => {
         const isR = e.key.toLowerCase() === 'r';
         const isCmdOrCtrl = e.metaKey || e.ctrlKey;
-        
+
         if (isCmdOrCtrl && isR) {
           e.preventDefault();
           window.location.reload();
@@ -33,14 +34,13 @@ export default function AppUpdater() {
 
   useEffect(() => {
     // Only run this check inside the Tauri desktop environment
-    const isTauri = typeof window !== 'undefined' && (window as unknown as { __TAURI__?: unknown }).__TAURI__ !== undefined;
-    if (!isTauri) return;
+    if (!isTauriEnv()) return;
 
     const checkUpdates = async () => {
       try {
         // Dynamically import to avoid server-side build issues in Next.js
         const { check } = await import('@tauri-apps/plugin-updater');
-        
+
         const update = await check();
         if (update?.available) {
           setUpdateRef(update);
@@ -50,7 +50,7 @@ export default function AppUpdater() {
 
           // Download update package in the background (do NOT install yet)
           await update.download();
-          
+
           setDownloading(false);
           setReadyToRestart(true);
         }
@@ -75,12 +75,9 @@ export default function AppUpdater() {
         await updateRef.install();
       }
 
-      
-      const isTauri = typeof window !== 'undefined' && (window as any).__TAURI__ !== undefined;
-      if (isTauri) {
+      if (isTauriEnv()) {
         // Invoke our custom delayed relaunch command to prevent WebView2 directory conflicts on Windows
-        const { invoke } = (window as any).__TAURI__.core;
-        await invoke('custom_relaunch');
+        await invokeTauri<void>('custom_relaunch');
       } else {
         window.location.reload();
       }

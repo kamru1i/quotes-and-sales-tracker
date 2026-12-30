@@ -10,8 +10,36 @@ import {
   Save,
   Loader2,
 } from "lucide-react";
-import { RecordItem } from "@/types";
+import { FileType, RecordItem } from "@/types";
 import { formatDate, formatTimeToAMPM } from "@/utils/dashboardHelpers";
+import {
+  ALL_BRANCHES,
+  ALL_FILE_TYPES,
+  LEGACY_FILE_TYPES,
+  stripSaleSuffix,
+} from "@/utils/constants";
+
+const formatSaleRecordUpdates = (
+  originalRecord: RecordItem,
+  updates: Partial<RecordItem>,
+): Partial<RecordItem> => {
+  const finalUpdates: Partial<RecordItem> = { ...updates };
+  const type = finalUpdates.file_type || originalRecord.file_type;
+
+  if (type === "Sale") {
+    const currentName = finalUpdates.file_name || originalRecord.file_name;
+    const cleanName = stripSaleSuffix(currentName);
+    const originalStatus = originalRecord.file_name.endsWith("[UNSOLD]")
+      ? "UNSOLD"
+      : "SOLD";
+    finalUpdates.file_name = `${cleanName} [${originalStatus}]`;
+  } else if (originalRecord.file_type === "Sale") {
+    const currentName = finalUpdates.file_name || originalRecord.file_name;
+    finalUpdates.file_name = stripSaleSuffix(currentName);
+  }
+
+  return finalUpdates;
+};
 
 interface RecordsTableProps {
   records: RecordItem[];
@@ -75,6 +103,12 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
   const [bulkSaving, setBulkSaving] = useState(false);
   const isCancelledRef = useRef(false);
 
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const recordsById = useMemo(
+    () => new Map(records.map((r) => [r.id, r])),
+    [records],
+  );
+
   const getCellValue = useCallback((
     r: RecordItem,
     field: "file_name" | "branch_name" | "codename" | "file_type",
@@ -127,33 +161,33 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
   const handleCommitEdit = (
     id: string,
     field: "file_name" | "branch_name" | "codename" | "file_type",
-    value: any,
+    value: string,
   ) => {
-    let finalValue = value;
+    let finalValue: string | FileType = value;
     if (field === "codename" || field === "branch_name") {
-      finalValue = (value as string).toUpperCase().trim();
+      finalValue = value.toUpperCase().trim();
     } else if (field === "file_name") {
-      finalValue = (value as string).trim();
+      finalValue = value.trim();
       if (!finalValue) return; // Cannot be empty
+    } else {
+      finalValue = value as FileType;
     }
 
     setEditedRecords((prev) => {
       const currentUpdates = prev[id] || {};
-      const updated = {
+      const updated: Partial<RecordItem> = {
         ...currentUpdates,
         [field]: finalValue,
       };
 
-      const originalRecord = records.find((r) => r.id === id);
+      const originalRecord = recordsById.get(id);
       if (originalRecord) {
-        const origCleanName = originalRecord.file_name
-          .replace(/ \[(SOLD|UNSOLD)\]$/, "")
-          .trim();
+        const origCleanName = stripSaleSuffix(originalRecord.file_name).trim();
 
         // If file_name was edited, check its value stripped of any potential sale suffix
         const updatedCleanName =
           updated.file_name !== undefined
-            ? updated.file_name.replace(/ \[(SOLD|UNSOLD)\]$/, "").trim()
+            ? stripSaleSuffix(updated.file_name).trim()
             : origCleanName;
 
         const matchesOriginal =
@@ -186,27 +220,11 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
     const updates = editedRecords[id];
     if (!updates) return;
 
-    const originalRecord = records.find((r) => r.id === id);
+    const originalRecord = recordsById.get(id);
     if (!originalRecord) return;
 
     setSavingRows((prev) => ({ ...prev, [id]: true }));
-
-    const finalUpdates: Partial<RecordItem> = { ...updates };
-    const type = finalUpdates.file_type || originalRecord.file_type;
-
-    if (type === "Sale") {
-      const currentName = finalUpdates.file_name || originalRecord.file_name;
-      const cleanName = currentName.replace(/ \[(SOLD|UNSOLD)\]$/, "");
-      const originalStatus = originalRecord.file_name.endsWith("[UNSOLD]")
-        ? "UNSOLD"
-        : "SOLD";
-      finalUpdates.file_name = `${cleanName} [${originalStatus}]`;
-    } else {
-      if (originalRecord.file_type === "Sale") {
-        const currentName = finalUpdates.file_name || originalRecord.file_name;
-        finalUpdates.file_name = currentName.replace(/ \[(SOLD|UNSOLD)\]$/, "");
-      }
-    }
+    const finalUpdates = formatSaleRecordUpdates(originalRecord, updates);
 
     const success = await onSaveInline(id, finalUpdates);
     if (success) {
@@ -229,31 +247,10 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
     const formattedUpdates: Record<string, Partial<RecordItem>> = {};
     for (const id of ids) {
       const updates = editedRecords[id];
-      const originalRecord = records.find((r) => r.id === id);
+      const originalRecord = recordsById.get(id);
       if (!originalRecord) continue;
 
-      const finalUpdates: Partial<RecordItem> = { ...updates };
-      const type = finalUpdates.file_type || originalRecord.file_type;
-
-      if (type === "Sale") {
-        const currentName = finalUpdates.file_name || originalRecord.file_name;
-        const cleanName = currentName.replace(/ \[(SOLD|UNSOLD)\]$/, "");
-        const originalStatus = originalRecord.file_name.endsWith("[UNSOLD]")
-          ? "UNSOLD"
-          : "SOLD";
-        finalUpdates.file_name = `${cleanName} [${originalStatus}]`;
-      } else {
-        if (originalRecord.file_type === "Sale") {
-          const currentName =
-            finalUpdates.file_name || originalRecord.file_name;
-          finalUpdates.file_name = currentName.replace(
-            / \[(SOLD|UNSOLD)\]$/,
-            "",
-          );
-        }
-      }
-
-      formattedUpdates[id] = finalUpdates;
+      formattedUpdates[id] = formatSaleRecordUpdates(originalRecord, updates);
     }
 
     const success = await onBulkSaveInline(formattedUpdates);
@@ -265,17 +262,17 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
 
   useEffect(() => {
     if (editingCell) {
-      const record = records.find((r) => r.id === editingCell.id);
+      const record = recordsById.get(editingCell.id);
       if (record) {
         const val = getCellValue(record, editingCell.field);
         if (editingCell.field === "file_name") {
-          setTempValue((val as string).replace(/ \[(SOLD|UNSOLD)\]$/, ""));
+          setTempValue(stripSaleSuffix(val));
         } else {
-          setTempValue(val as string);
+          setTempValue(val);
         }
       }
     }
-  }, [editingCell, records, getCellValue]);
+  }, [editingCell, recordsById, getCellValue]);
 
   useEffect(() => {
     setIsMounted(true);
@@ -344,13 +341,10 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
   const handleSelectAllToggle = () => {
     const allSelectedOnPage =
       deletableDisplayedRecords.length > 0 &&
-      deletableDisplayedRecords.every((r) => selectedIds.includes(r.id));
+      deletableDisplayedRecords.every((r) => selectedIdSet.has(r.id));
     if (allSelectedOnPage) {
-      setSelectedIds((prev) =>
-        prev.filter(
-          (id) => !deletableDisplayedRecords.some((r) => r.id === id),
-        ),
-      );
+      const pageIds = new Set(deletableDisplayedRecords.map((r) => r.id));
+      setSelectedIds((prev) => prev.filter((id) => !pageIds.has(id)));
     } else {
       setSelectedIds((prev) => {
         const unique = new Set([
@@ -582,7 +576,7 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
                         checked={
                           deletableDisplayedRecords.length > 0 &&
                           deletableDisplayedRecords.every((r) =>
-                            selectedIds.includes(r.id),
+                            selectedIdSet.has(r.id),
                           )
                         }
                         onChange={handleSelectAllToggle}
@@ -725,10 +719,7 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
                               : ""
                         }
                       >
-                        {getCellValue(r, "file_name").replace(
-                          / \[(SOLD|UNSOLD)\]$/,
-                          "",
-                        )}
+                        {stripSaleSuffix(getCellValue(r, "file_name"))}
                       </div>
                     )}
                   </td>
@@ -759,27 +750,7 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
                         autoFocus
                         className="bg-slate-950 border border-slate-700 rounded px-1 py-1 text-white text-xs w-full focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
                       >
-                        {[
-                          "ADI",
-                          "RIDE",
-                          "PRIDE",
-                          "PRIDE COMPARE",
-                          "AQ",
-                          "BC",
-                          "GET",
-                          "SORT",
-                          "BRISTOL",
-                          "MK",
-                          "BI",
-                          "EAZY",
-                          "EAZY COMPARE",
-                          "NOTTS",
-                          "SHEFFIELD",
-                          "NN",
-                          "MIDDLESURE",
-                          "IRESURE",
-                          "SWANDRIVE",
-                        ].map((b) => (
+                        {ALL_BRANCHES.map((b) => (
                           <option key={b} value={b}>
                             {b}
                           </option>
@@ -881,23 +852,11 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
                         className="bg-slate-955 border border-slate-700 rounded px-1 py-1 text-white text-xs w-full focus:outline-none focus:ring-1 focus:ring-blue-500 cursor-pointer"
                       >
                         {(() => {
-                          const baseCategories = allowedCategories || [
-                            "Quote",
-                            "Requote",
-                            "Requote Van",
-                            "Requote Bike",
-                            "Review",
-                            "Review Van",
-                            "Review Bike",
-                            "Individual Review",
-                            "Other Site",
-                            "Van",
-                            "Bike",
-                            "Sale",
-                          ];
-                          // Filter out "Review Van" and "Review Bike"
+                          const baseCategories: readonly string[] =
+                            allowedCategories || ALL_FILE_TYPES;
+                          // Filter out legacy "Review Van" and "Review Bike"
                           const filtered = baseCategories.filter(
-                            (type) => type !== "Review Van" && type !== "Review Bike"
+                            (type) => !LEGACY_FILE_TYPES.has(type),
                           );
                           // Preserve current type if it's already Review Van/Bike
                           if (r.file_type && !filtered.includes(r.file_type)) {
@@ -967,7 +926,7 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
                       ) : (
                         <input
                           type="checkbox"
-                          checked={selectedIds.includes(r.id)}
+                          checked={selectedIdSet.has(r.id)}
                           disabled={!isAdmin && r.user_id !== currentUserId}
                           onChange={() => handleSelectRow(r.id)}
                           className={`rounded-full border border-slate-700 bg-slate-955 text-blue-500 focus:ring-blue-500/30 cursor-pointer h-4 w-4 appearance-none checked:bg-blue-500 checked:border-blue-500 flex items-center justify-center checked:after:content-[''] checked:after:w-1.5 checked:after:h-1.5 checked:after:rounded-full checked:after:bg-white transition-all duration-300 transform shrink-0 disabled:opacity-20 disabled:cursor-not-allowed ${
@@ -994,7 +953,7 @@ export const RecordsTable: React.FC<RecordsTableProps> = ({
             style={{ top: `${contextMenu.y}px`, left: `${contextMenu.x}px` }}
             className="fixed z-50 backdrop-blur-lg bg-slate-900/95 border border-slate-800 rounded-xl shadow-2xl p-1 w-36 select-none animate-fadeIn"
           >
-            {selectedIds.includes(contextMenu.record.id) ? (
+            {selectedIdSet.has(contextMenu.record.id) ? (
               <button
                 onClick={() => handleContextDeselect(contextMenu.record)}
                 className="w-full text-left px-3 py-2 text-xs font-semibold text-slate-350 hover:text-white hover:bg-slate-800 rounded-lg transition-all cursor-pointer flex items-center gap-2"

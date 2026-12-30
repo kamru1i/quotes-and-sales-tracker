@@ -1,4 +1,5 @@
 import React from 'react';
+import { MAIN_BRANCHES } from '@/utils/constants';
 
 interface BranchSelectorProps {
   value: string;
@@ -14,26 +15,6 @@ export const BranchSelector: React.FC<BranchSelectorProps> = ({
   // The select element value is 'PRIDE' for 'PRIDE COMPARE' and 'EAZY' for 'EAZY COMPARE' to keep the option select consistent
   const selectValue = value === 'PRIDE COMPARE' ? 'PRIDE' : (value === 'EAZY COMPARE' ? 'EAZY' : value);
 
-  const mainBranches = [
-    'ADI',
-    'RIDE',
-    'PRIDE',
-    'AQ',
-    'BC',
-    'GET',
-    'SORT',
-    'BRISTOL',
-    'MK',
-    'BI',
-    'EAZY',
-    'NOTTS',
-    'SHEFFIELD',
-    'NN',
-    'MIDDLESURE',
-    'IRESURE',
-    'SWANDRIVE'
-  ];
-
   const handleMainChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const val = e.target.value;
     onChange(val);
@@ -48,7 +29,7 @@ export const BranchSelector: React.FC<BranchSelectorProps> = ({
         className="block w-full px-3.5 py-2.5 bg-slate-955 border border-slate-800 rounded-xl text-white text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent transition-all cursor-pointer"
       >
         <option value="" className="text-slate-500">-- Select Branch --</option>
-        {mainBranches.map(b => (
+        {MAIN_BRANCHES.map(b => (
           <option key={b} value={b} className="bg-slate-950 text-white">
             {b}
           </option>

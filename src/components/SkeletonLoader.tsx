@@ -290,11 +290,11 @@ export function SkeletonLoader({ type = "generic", rows = 4 }: SkeletonLoaderPro
                 <div className={`h-6 w-16 ${innerBg}`} />
               </div>
               <div className="flex items-end justify-between h-48 px-4">
-                {[...Array(8)].map((_, j) => (
+                {[42, 74, 36, 86, 58, 68, 46, 78].map((barHeight, j) => (
                   <div
                     key={j}
                     className={`w-8 rounded-t bg-slate-800/30`}
-                    style={{ height: `${20 + Math.random() * 70}%` }}
+                    style={{ height: `${barHeight}%` }}
                   />
                 ))}
               </div>

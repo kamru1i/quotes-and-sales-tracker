@@ -18,16 +18,17 @@ import {
   setSyncTimestamp,
   purgeStaleCacheData,
   getOfflineRecords,
-  deleteCacheItem,
+  deleteCacheItems,
   clearAllCache
 } from '@/utils/offlineSync';
+import { LEGACY_FILE_TYPES } from '@/utils/constants';
 
 const sanitizeProfile = (p: Profile | null): Profile | null => {
   if (!p) return null;
   if (Array.isArray(p.allowed_types)) {
     return {
       ...p,
-      allowed_types: p.allowed_types.filter((t: string) => t !== 'Review Van' && t !== 'Review Bike')
+      allowed_types: p.allowed_types.filter((t: string) => !LEGACY_FILE_TYPES.has(t))
     };
   }
   return p;
@@ -36,6 +37,30 @@ const sanitizeProfile = (p: Profile | null): Profile | null => {
 const sanitizeProfilesList = (list: Profile[]): Profile[] => {
   if (!list) return [];
   return list.map(p => sanitizeProfile(p) as Profile);
+};
+
+const getCachedDateBounds = async (
+  role: Profile['role'],
+  userId: string
+): Promise<{ earliestDate: Date | null; latestDate: Date | null }> => {
+  const cached = await getCacheData<RecordItem>('records_cache');
+  let minTime = Infinity;
+  let maxTime = -Infinity;
+
+  for (const r of cached) {
+    if (role !== 'admin' && r.user_id !== userId) continue;
+    if (!r.submitted_at) continue;
+    const t = new Date(r.submitted_at).getTime();
+    if (!isNaN(t) && t > 0) {
+      if (t < minTime) minTime = t;
+      if (t > maxTime) maxTime = t;
+    }
+  }
+
+  return {
+    earliestDate: minTime !== Infinity ? new Date(minTime) : null,
+    latestDate: maxTime !== -Infinity ? new Date(maxTime) : null,
+  };
 };
 
 export const useDashboardData = () => {
@@ -142,7 +167,7 @@ export const useDashboardData = () => {
             const bufferedSyncTimestamp = syncDate.toISOString();
 
             // Fetch changes since last sync paginated to bypass the 1000 PostgREST row limit
-            let deltaData: RecordItem[] = [];
+            const deltaData: RecordItem[] = [];
             let deltaPage = 0;
             const deltaPageSize = 1000;
             let deltaHasMore = true;
@@ -168,7 +193,7 @@ export const useDashboardData = () => {
               if (pageError) throw pageError;
 
               if (pageData && pageData.length > 0) {
-                deltaData = [...deltaData, ...pageData];
+                deltaData.push(...pageData);
                 if (pageData.length < deltaPageSize) {
                   deltaHasMore = false;
                 } else {
@@ -179,7 +204,7 @@ export const useDashboardData = () => {
               }
             }
 
-            if (deltaData && deltaData.length > 0) {
+            if (deltaData.length > 0) {
               // Merge delta changes into local IndexedDB cache
               await mergeCacheData('records_cache', deltaData);
             }
@@ -187,7 +212,7 @@ export const useDashboardData = () => {
             await setSyncTimestamp('records', new Date().toISOString());
           } else {
             // First Sync: Pull all records from database to populate cache
-            let allData: RecordItem[] = [];
+            const allData: RecordItem[] = [];
             let page = 0;
             const pageSize = 1000;
             let hasMore = true;
@@ -214,7 +239,7 @@ export const useDashboardData = () => {
               if (error) throw error;
 
               if (data && data.length > 0) {
-                allData = [...allData, ...data];
+                allData.push(...data);
                 if (data.length < pageSize) {
                   hasMore = false;
                 } else {
@@ -257,7 +282,7 @@ export const useDashboardData = () => {
             const endDate = new Date(Date.UTC(yearNum, monthNum, 0, 23, 59, 59, 999)).toISOString();
           
             // Fetch valid server IDs for the current month and user role paginated to bypass PostgREST limit
-            let serverIds: { id: string }[] = [];
+            const serverIds: { id: string }[] = [];
             let idPage = 0;
             const idPageSize = 1000;
             let idHasMore = true;
@@ -281,7 +306,7 @@ export const useDashboardData = () => {
               if (pageError) throw pageError;
           
               if (pageData && pageData.length > 0) {
-                serverIds = [...serverIds, ...pageData];
+                serverIds.push(...pageData);
                 if (pageData.length < idPageSize) {
                   idHasMore = false;
                 } else {
@@ -295,7 +320,6 @@ export const useDashboardData = () => {
             const serverIdSet = new Set(serverIds.map(row => row.id));
             
             // Get cached records for the current user/admin matching selectedMonth & selectedYear
-            // Reuse this read later for the main records load to avoid redundant IndexedDB reads
             const localCachedForPrune = await getCacheData<RecordItem>('records_cache');
             const localMonthRecords = localCachedForPrune.filter(r => {
               if (profile.role !== 'admin' && r.user_id !== sessionUser.id) return false;
@@ -312,11 +336,12 @@ export const useDashboardData = () => {
               pending.filter(p => p.action === 'insert').map(p => p.localId)
             );
           
-            // Delete cached records that are not on the server and not in pending outbox
-            for (const r of localMonthRecords) {
-              if (!serverIdSet.has(r.id) && !pendingInsertIds.has(r.id)) {
-                await deleteCacheItem('records_cache', r.id);
-              }
+            // Delete cached records that are not on the server and not in pending outbox in a single IndexedDB transaction
+            const idsToPrune = localMonthRecords
+              .filter(r => !serverIdSet.has(r.id) && !pendingInsertIds.has(r.id))
+              .map(r => r.id);
+            if (idsToPrune.length > 0) {
+              await deleteCacheItems('records_cache', idsToPrune);
             }
           } catch (pruneErr) {
             console.error('Active cache pruning failed:', pruneErr);
@@ -448,32 +473,10 @@ export const useDashboardData = () => {
           latestDate = latestResult.data?.[0]?.submitted_at ? new Date(latestResult.data[0].submitted_at) : null;
         } catch (netError) {
           console.error('Failed to fetch available dates online, falling back to cache:', netError);
-          // Offline: read min/max from IndexedDB cache
-          const cached = await getCacheData<RecordItem>('records_cache');
-          const userRecords = cached.filter(r => profile.role === 'admin' || r.user_id === sessionUser.id);
-          if (userRecords.length > 0) {
-            const dates = userRecords
-              .map(r => r.submitted_at ? new Date(r.submitted_at).getTime() : 0)
-              .filter(t => t > 0);
-            if (dates.length > 0) {
-              earliestDate = new Date(Math.min(...dates));
-              latestDate = new Date(Math.max(...dates));
-            }
-          }
+          ({ earliestDate, latestDate } = await getCachedDateBounds(profile.role, sessionUser.id));
         }
       } else {
-        // Offline: read min/max from IndexedDB cache
-        const cached = await getCacheData<RecordItem>('records_cache');
-        const userRecords = cached.filter(r => profile.role === 'admin' || r.user_id === sessionUser.id);
-        if (userRecords.length > 0) {
-          const dates = userRecords
-            .map(r => r.submitted_at ? new Date(r.submitted_at).getTime() : 0)
-            .filter(t => t > 0);
-          if (dates.length > 0) {
-            earliestDate = new Date(Math.min(...dates));
-            latestDate = new Date(Math.max(...dates));
-          }
-        }
+        ({ earliestDate, latestDate } = await getCachedDateBounds(profile.role, sessionUser.id));
       }
 
       const datesSet = new Set<string>();
@@ -862,8 +865,7 @@ export const useDashboardData = () => {
       )
       .subscribe();
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let auditLogsChannel: any = null;
+    let auditLogsChannel: ReturnType<typeof supabase.channel> | null = null;
     if (profile?.role === 'admin') {
       auditLogsChannel = supabase
         .channel('realtime-audit-logs-changes')

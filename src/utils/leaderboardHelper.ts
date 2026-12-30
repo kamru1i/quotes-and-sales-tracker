@@ -9,6 +9,64 @@ export interface BadgeInfo {
   yearlyTopPerformances: number;
 }
 
+export interface MonthlyLeaderboardEntry {
+  userId: string;
+  name: string;
+  codename: string;
+  count: number;
+}
+
+const getYearMonthKey = (year: number | string, month: number | string): string =>
+  `${year}-${String(month).padStart(2, "0")}`;
+
+/**
+ * Indexes all valid records in a single O(N) pass: "YYYY-MM" -> (userId -> count).
+ */
+function buildMonthlyCountsIndex(
+  records: RecordItem[],
+): Map<string, Map<string, number>> {
+  const monthlyIndex = new Map<string, Map<string, number>>();
+
+  for (const r of records) {
+    if (!r.submitted_at || !r.user_id) continue;
+    const date = new Date(r.submitted_at);
+    if (isNaN(date.getTime())) continue;
+
+    const key = getYearMonthKey(date.getFullYear(), date.getMonth() + 1);
+    let counts = monthlyIndex.get(key);
+    if (!counts) {
+      counts = new Map<string, number>();
+      monthlyIndex.set(key, counts);
+    }
+    counts.set(r.user_id, (counts.get(r.user_id) || 0) + 1);
+  }
+
+  return monthlyIndex;
+}
+
+function rankMonthFromCounts(
+  counts: Map<string, number> | undefined,
+  profilesList: Profile[],
+): MonthlyLeaderboardEntry[] {
+  if (!counts || counts.size === 0) return [];
+
+  const ranked: MonthlyLeaderboardEntry[] = [];
+  for (const p of profilesList) {
+    const count = counts.get(p.id) || 0;
+    if (count > 0) {
+      ranked.push({
+        userId: p.id,
+        name: p.full_name || p.username,
+        codename: p.username.toUpperCase(),
+        count,
+      });
+    }
+  }
+
+  ranked.sort((a, b) => b.count - a.count || a.codename.localeCompare(b.codename));
+  return ranked;
+}
+
 /**
  * Calculates leaderboard rankings for a specific month and year.
  */
@@ -17,41 +75,26 @@ export function getLeaderboardForMonth(
   year: string,
   month: string, // '01' through '12'
   profilesList: Profile[],
-) {
-  const userCounts: Record<string, number> = {};
+): MonthlyLeaderboardEntry[] {
+  const targetKey = getYearMonthKey(year, month);
+  const counts = new Map<string, number>();
 
-  // Count only records in the target month/year
-  records.forEach((r) => {
-    if (!r.submitted_at || !r.user_id) return;
+  for (const r of records) {
+    if (!r.submitted_at || !r.user_id) continue;
     const date = new Date(r.submitted_at);
-    const yStr = date.getFullYear().toString();
-    const mStr = String(date.getMonth() + 1).padStart(2, "0");
+    if (isNaN(date.getTime())) continue;
 
-    if (yStr === year && mStr === month) {
-      userCounts[r.user_id] = (userCounts[r.user_id] || 0) + 1;
+    if (getYearMonthKey(date.getFullYear(), date.getMonth() + 1) === targetKey) {
+      counts.set(r.user_id, (counts.get(r.user_id) || 0) + 1);
     }
-  });
+  }
 
-  // Map to list with details
-  const list = profilesList.map((p) => {
-    const count = userCounts[p.id] || 0;
-    return {
-      userId: p.id,
-      name: p.full_name || p.username,
-      codename: p.username.toUpperCase(),
-      count,
-    };
-  });
-
-  // Sort by count desc, then by codename asc for deterministic ordering
-  return list
-    .filter((u) => u.count > 0)
-    .sort((a, b) => b.count - a.count || a.codename.localeCompare(b.codename));
+  return rankMonthFromCounts(counts, profilesList);
 }
 
 /**
  * Computes all top performer badges (for the previous calendar month)
- * and calculates streaks and annual wins.
+ * and calculates streaks and annual wins in a single indexed pass over records.
  */
 export function calculateTopPerformerBadges(
   records: RecordItem[],
@@ -61,73 +104,59 @@ export function calculateTopPerformerBadges(
   if (records.length === 0 || profilesList.length === 0) return badges;
 
   const today = new Date();
+  const monthlyIndex = buildMonthlyCountsIndex(records);
+  const top5Cache = new Map<string, Set<string>>();
+
+  const getTop5SetForKey = (key: string): Set<string> => {
+    const cached = top5Cache.get(key);
+    if (cached) return cached;
+
+    const rankings = rankMonthFromCounts(monthlyIndex.get(key), profilesList);
+    const top5Set = new Set<string>(rankings.slice(0, 5).map((entry) => entry.userId));
+    top5Cache.set(key, top5Set);
+    return top5Set;
+  };
 
   // Previous month parameters
   const prevMonthDate = new Date(today.getFullYear(), today.getMonth() - 1, 1);
-  const prevYearStr = prevMonthDate.getFullYear().toString();
-  const prevMonthStr = String(prevMonthDate.getMonth() + 1).padStart(2, "0");
+  const prevKey = getYearMonthKey(prevMonthDate.getFullYear(), prevMonthDate.getMonth() + 1);
   const prevMonthName = prevMonthDate.toLocaleString("default", {
     month: "long",
   });
 
-  // Get previous month's rankings
-  const lastMonthRankings = getLeaderboardForMonth(
-    records,
-    prevYearStr,
-    prevMonthStr,
-    profilesList,
+  const lastMonthRankings = rankMonthFromCounts(monthlyIndex.get(prevKey), profilesList);
+  const top5LastMonth = lastMonthRankings.slice(0, 5);
+  if (top5LastMonth.length === 0) return badges;
+
+  // Pre-seed cache for previous month and all 12 months of the current year
+  top5Cache.set(prevKey, new Set(top5LastMonth.map((u) => u.userId)));
+  const currentYear = today.getFullYear();
+  const currentYearTop5Sets = Array.from({ length: 12 }, (_, m) =>
+    getTop5SetForKey(getYearMonthKey(currentYear, m + 1)),
   );
 
-  // Top 5 users get badges
-  const top5LastMonth = lastMonthRankings.slice(0, 5);
-
-  // For each of the top 5, compute their streak and yearly stats
   top5LastMonth.forEach((user, index) => {
     const rank = index + 1;
     const badgeType = rank <= 3 ? ("blue" as const) : ("grey" as const);
 
-    // Calculate Consecutive Months Streak ending at the previous month
+    // Consecutive months streak ending at the previous month
     let consecutiveMonths = 0;
     const checkDate = new Date(prevMonthDate);
 
     while (true) {
-      const checkYearStr = checkDate.getFullYear().toString();
-      const checkMonthStr = String(checkDate.getMonth() + 1).padStart(2, "0");
-
-      const rankings = getLeaderboardForMonth(
-        records,
-        checkYearStr,
-        checkMonthStr,
-        profilesList,
-      );
-
-      // Check if user is in the top 5 for this month
-      const userRankIdx = rankings.findIndex((r) => r.userId === user.userId);
-      if (userRankIdx >= 0 && userRankIdx < 5) {
+      const key = getYearMonthKey(checkDate.getFullYear(), checkDate.getMonth() + 1);
+      if (getTop5SetForKey(key).has(user.userId)) {
         consecutiveMonths++;
-        // Go back 1 month
         checkDate.setMonth(checkDate.getMonth() - 1);
       } else {
-        break; // Streak broken
+        break;
       }
     }
 
-    // Calculate Yearly Top 5 Performances in the current year
+    // Yearly Top 5 performances in the current calendar year
     let yearlyTopPerformances = 0;
-    const currentYear = today.getFullYear();
-    for (let m = 0; m < 12; m++) {
-      const checkYearStr = currentYear.toString();
-      const checkMonthStr = String(m + 1).padStart(2, "0");
-
-      const rankings = getLeaderboardForMonth(
-        records,
-        checkYearStr,
-        checkMonthStr,
-        profilesList,
-      );
-
-      const userRankIdx = rankings.findIndex((r) => r.userId === user.userId);
-      if (userRankIdx >= 0 && userRankIdx < 5) {
+    for (const monthTop5 of currentYearTop5Sets) {
+      if (monthTop5.has(user.userId)) {
         yearlyTopPerformances++;
       }
     }

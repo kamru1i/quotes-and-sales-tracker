@@ -118,6 +118,9 @@ export const UserManagementPanel: React.FC<UserManagementPanelProps> = ({
                   <td className="px-4 py-3.5">
                     <div className="h-4 w-48 bg-slate-800 rounded animate-pulse" />
                   </td>
+                  <td className="px-4 py-3.5">
+                    <div className="h-4 w-16 bg-slate-800 rounded animate-pulse" />
+                  </td>
                   <td className="px-4 py-3.5 text-right">
                     <div className="flex justify-end gap-2">
                       <div className="h-7 w-12 bg-slate-800/80 rounded-lg animate-pulse" />

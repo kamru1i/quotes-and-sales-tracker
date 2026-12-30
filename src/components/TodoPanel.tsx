@@ -19,6 +19,7 @@ import {
 import { toast } from 'react-hot-toast';
 import { ConfirmModal } from '@/components/modals/ConfirmModal';
 import { createPortal } from 'react-dom';
+import { MONTHS_LIST, getErrorMessage } from '@/utils/constants';
 
 interface TodoPanelProps {
   profile: Profile | null;
@@ -71,20 +72,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
     return Array.from({ length: 5 }, (_, i) => String(currentYear - i));
   }, []);
 
-  const monthsList = [
-    { val: '01', name: 'January' },
-    { val: '02', name: 'February' },
-    { val: '03', name: 'March' },
-    { val: '04', name: 'April' },
-    { val: '05', name: 'May' },
-    { val: '06', name: 'June' },
-    { val: '07', name: 'July' },
-    { val: '08', name: 'August' },
-    { val: '09', name: 'September' },
-    { val: '10', name: 'October' },
-    { val: '11', name: 'November' },
-    { val: '12', name: 'December' }
-  ];
+  const monthsList = MONTHS_LIST;
 
   // Fetch Daily Todos and Handle Carry-Over / All-Time auto-population
   const fetchDailyTodos = useCallback(async () => {
@@ -165,8 +153,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
       }
 
       setTodos(currentTodayTodos);
-    } catch (err: any) {
-      console.error('Failed to fetch daily todos:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to fetch daily todos:', getErrorMessage(err));
       toast.error('Failed to load today\'s Todo list.');
     } finally {
       setLoading(false);
@@ -197,8 +185,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
 
       if (error) throw error;
       setArchiveTodos(data || []);
-    } catch (err: any) {
-      console.error('Failed to fetch archive todos:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to fetch archive todos:', getErrorMessage(err));
       toast.error('Failed to load historical Todo list.');
     } finally {
       setArchiveLoading(false);
@@ -211,7 +199,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
     return () => setIsMounted(false);
   }, []);
 
-  // Handle Initial Load and Sub-tab toggle updates
+  // Fetch data for active sub-tab (also reacts to selectedYear/selectedMonth via fetchArchiveTodos dependency)
   useEffect(() => {
     if (subTab === 'daily') {
       fetchDailyTodos();
@@ -219,13 +207,6 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
       fetchArchiveTodos();
     }
   }, [subTab, fetchDailyTodos, fetchArchiveTodos]);
-
-  // Trigger archive fetch on Month or Year dropdown changes
-  useEffect(() => {
-    if (subTab === 'all') {
-      fetchArchiveTodos();
-    }
-  }, [selectedYear, selectedMonth, subTab, fetchArchiveTodos]);
 
   // Add a new Daily Todo Item
   const handleAddTodo = async (e: React.FormEvent) => {
@@ -253,8 +234,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
         setIsAllTime(false);
         toast.success('Task added successfully!');
       }
-    } catch (err: any) {
-      console.error('Failed to add todo:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to add todo:', getErrorMessage(err));
       toast.error('Failed to add task.');
     }
   };
@@ -281,8 +262,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
         prev.map((t) => (t.id === todo.id ? { ...t, status: nextStatus } : t))
       );
       toast.success(`Task marked as ${nextStatus}!`);
-    } catch (err: any) {
-      console.error('Failed to toggle status:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to toggle status:', getErrorMessage(err));
       toast.error('Failed to update status.');
     }
   };
@@ -301,8 +282,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
         prev.map((t) => (t.id === todo.id ? { ...t, is_all_time: nextAllTime } : t))
       );
       toast.success(nextAllTime ? 'Task marked as Permanent!' : 'Removed from Permanent routine.');
-    } catch (err: any) {
-      console.error('Failed to toggle all-time status:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to toggle all-time status:', getErrorMessage(err));
       toast.error('Failed to update task type.');
     }
   };
@@ -319,8 +300,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
       setTodos((prev) =>
         prev.map((t) => (t.id === id ? { ...t, comment: commentVal } : t))
       );
-    } catch (err: any) {
-      console.error('Failed to update comment:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to update comment:', getErrorMessage(err));
     }
   };
 
@@ -370,8 +351,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
         prev.map((t) => (t.id === todoId ? { ...t, task: editingTaskText.trim() } : t))
       );
       toast.success('Task name updated!');
-    } catch (err: any) {
-      console.error('Failed to update task name:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to update task name:', getErrorMessage(err));
       toast.error('Failed to update task name.');
     } finally {
       setEditingTodoId(null);
@@ -398,8 +379,8 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
       setTodos((prev) => prev.filter((t) => !selectedTodoIds.includes(t.id)));
       setSelectedTodoIds([]);
       toast.success('Selected tasks deleted successfully.');
-    } catch (err: any) {
-      console.error('Failed to bulk delete todos:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to bulk delete todos:', getErrorMessage(err));
       toast.error('Failed to delete selected tasks.');
     }
   };
@@ -415,14 +396,14 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
       if (error) throw error;
       setTodos((prev) => prev.filter((t) => t.id !== id));
       toast.success('Task deleted successfully.');
-    } catch (err: any) {
-      console.error('Failed to delete todo:', err?.message || err);
+    } catch (err) {
+      console.error('Failed to delete todo:', getErrorMessage(err));
       toast.error('Failed to delete task.');
     }
   };
 
   // Copy Todo Checklist formatted text to Clipboard
-  const handleCopyTodos = () => {
+  const handleCopyTodos = async () => {
     const activeTodos = todos.filter((t) => t.status !== 'Idle');
     
     if (activeTodos.length === 0) {
@@ -449,8 +430,12 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
       })
       .join('\n');
 
-    navigator.clipboard.writeText(header + body);
-    toast.success('Todo list copied to clipboard!');
+    try {
+      await navigator.clipboard.writeText(header + body);
+      toast.success('Todo list copied to clipboard!');
+    } catch {
+      toast.error('Failed to copy Todo list to clipboard.');
+    }
   };
 
   // Group historical todos by Date
@@ -996,26 +981,6 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({ profile }) => {
           </div>,
           document.body
         )}
-      <style dangerouslySetInnerHTML={{ __html: `
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 5px;
-          height: 5px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background: transparent;
-          border-radius: 9999px;
-          transition: background 0.2s ease;
-        }
-        .custom-scrollbar:hover::-webkit-scrollbar-thumb {
-          background: rgba(148, 163, 184, 0.2);
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-          background: rgba(148, 163, 184, 0.35);
-        }
-      `}} />
     </div>
   );
 };

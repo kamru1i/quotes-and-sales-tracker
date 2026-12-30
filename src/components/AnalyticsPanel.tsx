@@ -6,7 +6,6 @@ import {
   FileText,
   TrendingUp,
   CheckCircle,
-  Percent,
   Calendar,
   Award,
   MapPin,
@@ -14,6 +13,7 @@ import {
   Eye
 } from 'lucide-react';
 import { getCacheData } from '@/utils/offlineSync';
+import { ALL_FILE_TYPES, MONTHS_LIST } from '@/utils/constants';
 
 interface AnalyticsPanelProps {
   records: RecordItem[];
@@ -50,20 +50,38 @@ const GrowthBadge: React.FC<{ trend: 'up' | 'down' | 'neutral'; label: string }>
   );
 };
 
-const monthsList = [
-  { value: '01', name: 'January' },
-  { value: '02', name: 'February' },
-  { value: '03', name: 'March' },
-  { value: '04', name: 'April' },
-  { value: '05', name: 'May' },
-  { value: '06', name: 'June' },
-  { value: '07', name: 'July' },
-  { value: '08', name: 'August' },
-  { value: '09', name: 'September' },
-  { value: '10', name: 'October' },
-  { value: '11', name: 'November' },
-  { value: '12', name: 'December' },
-];
+const monthsList = MONTHS_LIST.map((m) => ({ value: m.val, name: m.name }));
+
+const computePeriodStats = (list: RecordItem[]) => {
+  let quotes = 0;
+  let requotes = 0;
+  let reviews = 0;
+  let sales = 0;
+
+  for (const r of list) {
+    const type = r.file_type || '';
+    if (type === 'Quote') {
+      quotes++;
+    } else if (type === 'Requote') {
+      requotes++;
+    } else if (type.toLowerCase().includes('review')) {
+      reviews++;
+    } else if (type === 'Sale') {
+      sales++;
+    }
+  }
+
+  const totalFiles = list.length;
+  const conversionRate = totalFiles > 0 ? ((sales / totalFiles) * 100).toFixed(2) : '0.00';
+
+  return {
+    quotes,
+    requotes,
+    reviews,
+    sales,
+    conversionRate: parseFloat(conversionRate),
+  };
+};
 
 export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   records,
@@ -164,36 +182,10 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
   }, [systemYearRecords, metricsTimeScope, selectedMonth]);
 
   // General Metrics (Quotes, Requotes, Reviews, Sales, Conversion rate)
-  const stats = useMemo(() => {
-    let quotes = 0;
-    let requotes = 0;
-    let reviews = 0;
-    let sales = 0;
-
-    systemMetricsFilteredRecords.forEach(r => {
-      const type = r.file_type || '';
-      if (type === 'Quote') {
-        quotes++;
-      } else if (type === 'Requote') {
-        requotes++;
-      } else if (type.toLowerCase().includes('review')) {
-        reviews++;
-      } else if (type === 'Sale') {
-        sales++;
-      }
-    });
-
-    const totalFiles = systemMetricsFilteredRecords.length;
-    const conversionRate = totalFiles > 0 ? ((sales / totalFiles) * 100).toFixed(2) : '0.00';
-
-    return {
-      quotes,
-      requotes,
-      reviews,
-      sales,
-      conversionRate: parseFloat(conversionRate)
-    };
-  }, [systemMetricsFilteredRecords]);
+  const stats = useMemo(
+    () => computePeriodStats(systemMetricsFilteredRecords),
+    [systemMetricsFilteredRecords]
+  );
 
   // Filter system records for the previous period (to calculate period-over-period growth)
   const previousSystemPeriodFilteredRecords = useMemo(() => {
@@ -228,36 +220,10 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
     }
   }, [allRecords, selectedYear, selectedMonth, metricsTimeScope]);
 
-  const previousStats = useMemo(() => {
-    let quotes = 0;
-    let requotes = 0;
-    let reviews = 0;
-    let sales = 0;
-
-    previousSystemPeriodFilteredRecords.forEach(r => {
-      const type = r.file_type || '';
-      if (type === 'Quote') {
-        quotes++;
-      } else if (type === 'Requote') {
-        requotes++;
-      } else if (type.toLowerCase().includes('review')) {
-        reviews++;
-      } else if (type === 'Sale') {
-        sales++;
-      }
-    });
-
-    const prevTotalFiles = previousSystemPeriodFilteredRecords.length;
-    const conversionRate = prevTotalFiles > 0 ? ((sales / prevTotalFiles) * 100).toFixed(2) : '0.00';
-
-    return {
-      quotes,
-      requotes,
-      reviews,
-      sales,
-      conversionRate: parseFloat(conversionRate)
-    };
-  }, [previousSystemPeriodFilteredRecords]);
+  const previousStats = useMemo(
+    () => computePeriodStats(previousSystemPeriodFilteredRecords),
+    [previousSystemPeriodFilteredRecords]
+  );
 
   // Helpers for growth calculation
   const getGrowthStats = (current: number, previous: number) => {
@@ -273,23 +239,10 @@ export const AnalyticsPanel: React.FC<AnalyticsPanelProps> = ({
     return { trend, label };
   };
 
-  const getRateGrowthStats = (current: number, previous: number) => {
-    const diff = current - previous;
-    const trend = diff > 0 ? ('up' as const) : diff < 0 ? ('down' as const) : ('neutral' as const);
-    const label = diff > 0 ? `+${diff.toFixed(2)}%` : diff < 0 ? `${diff.toFixed(2)}%` : '0.00%';
-    return { trend, label };
-  };
-
   // Category Breakdown logic for all 12 categories
   const categoryBreakdown = useMemo(() => {
-    const all12Categories = [
-      'Quote', 'Requote', 'Requote Van', 'Requote Bike', 'Review',
-      'Review Van', 'Review Bike', 'Individual Review', 'Other Site',
-      'Van', 'Bike', 'Sale'
-    ];
-
     const counts: Record<string, number> = {};
-    all12Categories.forEach(cat => {
+    ALL_FILE_TYPES.forEach(cat => {
       counts[cat] = 0;
     });
 

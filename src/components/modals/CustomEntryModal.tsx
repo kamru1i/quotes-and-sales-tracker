@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { FileType, Profile } from "@/types";
 import { formatDate } from "@/utils/dashboardHelpers";
+import { parseTypedDateInput } from "@/utils/constants";
 import { CategorySelector } from "../CategorySelector";
 import { BranchSelector } from "../BranchSelector";
 
@@ -68,49 +69,9 @@ export const CustomEntryModal: React.FC<CustomEntryModalProps> = ({
   }, [customDate]);
 
   const handleModalDateInputChange = (val: string) => {
-    const clean = val.replace(/\D/g, "");
-    let formatted = "";
-    if (clean.length > 0) {
-      formatted += clean.substring(0, 2);
-    }
-    if (clean.length > 2) {
-      formatted += "-" + clean.substring(2, 4);
-    }
-    if (clean.length > 4) {
-      formatted += "-" + clean.substring(4, 8);
-    }
-
+    const { formatted, isoDate } = parseTypedDateInput(val);
     setModalDateInputVal(formatted);
-
-    if (formatted.length === 10) {
-      const parts = formatted.split("-");
-      const day = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10);
-      const year = parseInt(parts[2], 10);
-
-      if (
-        day >= 1 &&
-        day <= 31 &&
-        month >= 1 &&
-        month <= 12 &&
-        year >= 1900 &&
-        year <= 2100
-      ) {
-        const dateObj = new Date(year, month - 1, day);
-        if (
-          dateObj.getFullYear() === year &&
-          dateObj.getMonth() === month - 1 &&
-          dateObj.getDate() === day
-        ) {
-          const yyyy = String(year);
-          const mm = String(month).padStart(2, "0");
-          const dd = String(day).padStart(2, "0");
-          setCustomDate(`${yyyy}-${mm}-${dd}`);
-          return;
-        }
-      }
-    }
-    setCustomDate("");
+    setCustomDate(isoDate);
   };
 
   const [customFileName, setCustomFileName] = useState("");

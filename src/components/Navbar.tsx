@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Profile } from '@/types';
 import { downloadLatestRelease, DownloadPlatform } from '@/utils/downloadHelper';
+import { isTauriEnv } from '@/utils/tauri';
 
 import { VerifiedBadge } from './VerifiedBadge';
 import { BadgeInfo } from '@/utils/leaderboardHelper';
@@ -37,11 +38,10 @@ export const Navbar: React.FC<NavbarProps> = ({
   const [downloadLoading, setDownloadLoading] = React.useState(false);
   const [showDownloadDropdown, setShowDownloadDropdown] = React.useState(false);
   const [showNameTooltip, setShowNameTooltip] = React.useState(false);
-  const nameHoverTimeoutRef = React.useRef<NodeJS.Timeout | null>(null);
+  const nameHoverTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   React.useEffect(() => {
-    const isTauriEnv = typeof window !== 'undefined' && (window as unknown as { __TAURI__?: unknown }).__TAURI__ !== undefined;
-    setIsTauri(isTauriEnv);
+    setIsTauri(isTauriEnv());
   }, []);
 
   // Close dropdown on click outside

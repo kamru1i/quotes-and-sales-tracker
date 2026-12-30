@@ -1,15 +1,12 @@
 'use client';
 
 import { useEffect } from 'react';
+import { isTauriEnv } from '@/utils/tauri';
 
 export default function PWARegister() {
   useEffect(() => {
     if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-      const isTauri = typeof window !== 'undefined' && (
-        (window as Window & { __TAURI__?: unknown }).__TAURI__ !== undefined ||
-        window.location.protocol === 'tauri:'
-      );
-      if (isTauri) return;
+      if (isTauriEnv()) return;
 
       const registerSW = () => {
         navigator.serviceWorker

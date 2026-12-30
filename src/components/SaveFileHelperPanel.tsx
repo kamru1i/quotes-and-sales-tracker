@@ -1,8 +1,9 @@
 "use client";
 
-import React from "react";
+import React, { useMemo } from "react";
 import { Save, ArrowLeft, Check, X, Edit3, Trash2 } from "lucide-react";
 import { RecordItem, SavedDocument } from "@/types";
+import { stripSaleSuffix } from "@/utils/constants";
 
 interface SaveFileHelperPanelProps {
   editorRef: React.RefObject<HTMLDivElement | null>;
@@ -40,6 +41,11 @@ export const SaveFileHelperPanel: React.FC<SaveFileHelperPanelProps> = ({
   setShowSaveFileHelper,
 }) => {
   const [isEditorEmpty, setIsEditorEmpty] = React.useState(true);
+
+  const unsavedRecords = useMemo(() => {
+    const savedSet = new Set(savedRecordIds);
+    return todayUserRecords.filter((r) => !savedSet.has(r.id));
+  }, [todayUserRecords, savedRecordIds]);
 
   React.useEffect(() => {
     const handleInput = () => {
@@ -148,37 +154,35 @@ export const SaveFileHelperPanel: React.FC<SaveFileHelperPanelProps> = ({
               Choose Record for Filename (Filename Branch Filetype.docx):
             </label>
             <div className="bg-slate-900/40 border border-slate-850 rounded-xl p-3 max-h-52 overflow-y-auto space-y-1.5">
-              {todayUserRecords.filter(r => !savedRecordIds.includes(r.id)).length > 0 ? (
-                todayUserRecords
-                  .filter(r => !savedRecordIds.includes(r.id))
-                  .map((r) => {
-                    const cleanName = r.file_name.replace(/ \[(SOLD|UNSOLD)\]$/, "");
-                    return (
-                      <div
-                        key={r.id}
-                        onClick={() => setSelectedRecordIdForSave(r.id)}
-                        className={`flex items-center gap-3 p-2 rounded-lg border transition-all cursor-pointer ${
+              {unsavedRecords.length > 0 ? (
+                unsavedRecords.map((r) => {
+                  const cleanName = stripSaleSuffix(r.file_name);
+                  return (
+                    <div
+                      key={r.id}
+                      onClick={() => setSelectedRecordIdForSave(r.id)}
+                      className={`flex items-center gap-3 p-2 rounded-lg border transition-all cursor-pointer ${
+                        selectedRecordIdForSave === r.id
+                          ? "border-blue-500/40 bg-blue-500/5 text-white"
+                          : "border-transparent bg-slate-955/30 text-slate-300 hover:bg-slate-955/60"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all shrink-0 ${
                           selectedRecordIdForSave === r.id
-                            ? "border-blue-500/40 bg-blue-500/5 text-white"
-                            : "border-transparent bg-slate-955/30 text-slate-300 hover:bg-slate-955/60"
+                            ? "border-blue-500 bg-blue-500 text-white"
+                            : "border-slate-700 text-transparent"
                         }`}
                       >
-                        <button
-                          type="button"
-                          className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all shrink-0 ${
-                            selectedRecordIdForSave === r.id
-                              ? "border-blue-500 bg-blue-500 text-white"
-                              : "border-slate-700 text-transparent"
-                          }`}
-                        >
-                          <Check className="w-2.5 h-2.5" />
-                        </button>
-                        <span className="text-xs font-mono">
-                          {cleanName} <span className="text-slate-400 font-sans">({r.branch_name} &bull; {r.file_type})</span>
-                        </span>
-                      </div>
-                    );
-                  })
+                        <Check className="w-2.5 h-2.5" />
+                      </button>
+                      <span className="text-xs font-mono">
+                        {cleanName} <span className="text-slate-400 font-sans">({r.branch_name} &bull; {r.file_type})</span>
+                      </span>
+                    </div>
+                  );
+                })
               ) : (
                 <div className="text-slate-500 italic text-xs text-center py-4">
                   No new unsaved entries today (all saved or empty)

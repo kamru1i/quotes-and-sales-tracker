@@ -31,6 +31,12 @@ import {
   formatDate,
   exportToCSV,
 } from "@/utils/dashboardHelpers";
+import {
+  ACTIVE_FILE_TYPES,
+  MONTHS_LIST,
+  parseTypedDateInput,
+  stripSaleSuffix,
+} from "@/utils/constants";
 import { FileType, RecordItem, Profile } from "@/types";
 import {
   FileText,
@@ -43,8 +49,6 @@ import {
   Info,
   UserCheck,
   X,
-  XCircle,
-  CheckCircle,
   Plus,
   RefreshCw,
   Search,
@@ -58,18 +62,45 @@ import {
   ListTodo,
 } from "lucide-react";
 
-const ALL_10_FILE_TYPES = [
-  "Quote",
-  "Requote",
-  "Requote Van",
-  "Requote Bike",
-  "Review",
-  "Individual Review",
-  "Other Site",
-  "Van",
-  "Bike",
-  "Sale",
-];
+const DEFAULT_ALLOWED_TYPES: string[] = [...ACTIVE_FILE_TYPES];
+
+const MONTH_NAME_MAP: Record<string, string> = Object.fromEntries(
+  MONTHS_LIST.map((m) => [m.val, m.name]),
+);
+
+const matchesRecordFilters = (
+  record: RecordItem,
+  query: string,
+  branch: string,
+): boolean => {
+  if (branch) {
+    if (record.branch_name.toUpperCase().trim() !== branch.toUpperCase().trim()) {
+      return false;
+    }
+  }
+  if (query) {
+    const q = query.toLowerCase().trim();
+    // Check if search query matches a known file type exactly (case-insensitive)
+    const matchedFileType = ACTIVE_FILE_TYPES.find(
+      (ft) => ft.toLowerCase() === q,
+    );
+
+    if (matchedFileType) {
+      // If search is for a known file type, filter by that type only
+      if (record.file_type !== matchedFileType) {
+        return false;
+      }
+    } else {
+      // Otherwise, search in filename and codename fields only (NOT branch_name)
+      const matchFileName = record.file_name.toLowerCase().includes(q);
+      const matchCodename = record.codename.toLowerCase().includes(q);
+      if (!matchFileName && !matchCodename) {
+        return false;
+      }
+    }
+  }
+  return true;
+};
 
 export default function Dashboard() {
   const specificDateRef = useRef<HTMLInputElement>(null);
@@ -314,52 +345,13 @@ export default function Dashboard() {
   }, [selectedDate]);
 
   const handleDateInputChange = (val: string) => {
-    const clean = val.replace(/\D/g, "");
-    let formatted = "";
-    if (clean.length > 0) {
-      formatted += clean.substring(0, 2);
-    }
-    if (clean.length > 2) {
-      formatted += "-" + clean.substring(2, 4);
-    }
-    if (clean.length > 4) {
-      formatted += "-" + clean.substring(4, 8);
-    }
-
+    const { formatted, isoDate, year, month } = parseTypedDateInput(val);
     setDateInputVal(formatted);
-
-    if (formatted.length === 10) {
-      const parts = formatted.split("-");
-      const day = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10);
-      const year = parseInt(parts[2], 10);
-
-      if (
-        day >= 1 &&
-        day <= 31 &&
-        month >= 1 &&
-        month <= 12 &&
-        year >= 1900 &&
-        year <= 2100
-      ) {
-        const dateObj = new Date(year, month - 1, day);
-        if (
-          dateObj.getFullYear() === year &&
-          dateObj.getMonth() === month - 1 &&
-          dateObj.getDate() === day
-        ) {
-          const yyyy = String(year);
-          const mm = String(month).padStart(2, "0");
-          const dd = String(day).padStart(2, "0");
-          const dateValue = `${yyyy}-${mm}-${dd}`;
-          setSelectedDate(dateValue);
-          setSelectedYear(yyyy);
-          setSelectedMonth(mm);
-          return;
-        }
-      }
+    setSelectedDate(isoDate);
+    if (isoDate && year && month) {
+      setSelectedYear(year);
+      setSelectedMonth(month);
     }
-    setSelectedDate("");
   };
 
   // Admin Backdated Entry Modal State
@@ -371,7 +363,7 @@ export default function Dashboard() {
   const [newRole, setNewRole] = useState<"user" | "admin">("user");
   const [newPassword, setNewPassword] = useState("1234");
   const [allowedTypesSelect, setAllowedTypesSelect] =
-    useState<string[]>(ALL_10_FILE_TYPES);
+    useState<string[]>(() => [...ACTIVE_FILE_TYPES]);
   const [newCanManageRules, setNewCanManageRules] = useState(false);
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(
     null,
@@ -559,20 +551,6 @@ export default function Dashboard() {
   }, [availableDates]);
 
   const dynamicMonths = useMemo(() => {
-    const allMonthsMap: { [key: string]: string } = {
-      "01": "January",
-      "02": "February",
-      "03": "March",
-      "04": "April",
-      "05": "May",
-      "06": "June",
-      "07": "July",
-      "08": "August",
-      "09": "September",
-      "10": "October",
-      "11": "November",
-      "12": "December",
-    };
     const monthsForYear = availableDates
       .filter((d) => d.year === selectedYear)
       .map((d) => d.month);
@@ -581,7 +559,7 @@ export default function Dashboard() {
     );
     return uniqueMonths.map((m) => ({
       val: m,
-      name: allMonthsMap[m] || m,
+      name: MONTH_NAME_MAP[m] || m,
     }));
   }, [availableDates, selectedYear]);
 
@@ -635,34 +613,7 @@ export default function Dashboard() {
           return false;
         }
       }
-      // Branch Dropdown filter
-      if (selectedBranch) {
-        if (r.branch_name.toUpperCase().trim() !== selectedBranch.toUpperCase().trim()) {
-          return false;
-        }
-      }
-      if (searchQuery) {
-        const q = searchQuery.toLowerCase().trim();
-        // Check if search query matches a known file type exactly (case-insensitive)
-        const matchedFileType = ALL_10_FILE_TYPES.find(
-          (ft) => ft.toLowerCase() === q,
-        );
-
-        if (matchedFileType) {
-          // If search is for a known file type, filter by that type only
-          if (r.file_type !== matchedFileType) {
-            return false;
-          }
-        } else {
-          // Otherwise, search in filename and codename fields only (NOT branch_name)
-          const matchFileName = r.file_name.toLowerCase().includes(q);
-          const matchCodename = r.codename.toLowerCase().includes(q);
-          if (!matchFileName && !matchCodename) {
-            return false;
-          }
-        }
-      }
-      return true;
+      return matchesRecordFilters(r, searchQuery, selectedBranch);
     });
   }, [records, adminViewMode, selectedDate, searchQuery, selectedBranch, profile, sessionUser]);
 
@@ -685,36 +636,9 @@ export default function Dashboard() {
 
   // Filtered entries for Today's list table
   const todayFilteredRecords = useMemo(() => {
-    return todayRecords.filter((r) => {
-      // Branch Dropdown filter
-      if (todaySelectedBranch) {
-        if (r.branch_name.toUpperCase().trim() !== todaySelectedBranch.toUpperCase().trim()) {
-          return false;
-        }
-      }
-      if (todaySearchQuery) {
-        const q = todaySearchQuery.toLowerCase().trim();
-        // Check if search query matches a known file type exactly (case-insensitive)
-        const matchedFileType = ALL_10_FILE_TYPES.find(
-          (ft) => ft.toLowerCase() === q,
-        );
-
-        if (matchedFileType) {
-          // If search is for a known file type, filter by that type only
-          if (r.file_type !== matchedFileType) {
-            return false;
-          }
-        } else {
-          // Otherwise, search in filename and codename fields only (NOT branch_name)
-          const matchFileName = r.file_name.toLowerCase().includes(q);
-          const matchCodename = r.codename.toLowerCase().includes(q);
-          if (!matchFileName && !matchCodename) {
-            return false;
-          }
-        }
-      }
-      return true;
-    });
+    return todayRecords.filter((r) =>
+      matchesRecordFilters(r, todaySearchQuery, todaySelectedBranch),
+    );
   }, [todayRecords, todaySearchQuery, todaySelectedBranch]);
 
   // Filtered users for User Management Tab
@@ -1048,7 +972,7 @@ export default function Dashboard() {
     const submittedAt = new Date(record.submitted_at);
 
     setEditingRecord(record);
-    const cleanName = record.file_name.replace(/ \[(SOLD|UNSOLD)\]$/, '');
+    const cleanName = stripSaleSuffix(record.file_name);
     setEditFileName(cleanName);
     setEditBranchName(record.branch_name);
     setEditCodename(record.codename);
@@ -1118,7 +1042,7 @@ export default function Dashboard() {
       setNewFullName("");
       setNewRole("user");
       setNewPassword("1234");
-      setAllowedTypesSelect(ALL_10_FILE_TYPES);
+      setAllowedTypesSelect([...ACTIVE_FILE_TYPES]);
       setNewCanManageRules(false);
       setIsAddUserModalOpen(false);
     }
@@ -1336,7 +1260,7 @@ export default function Dashboard() {
   }
 
   // Filter allowed categories for the daily form
-  const allowedCategories = profile?.allowed_types || ALL_10_FILE_TYPES;
+  const allowedCategories = profile?.allowed_types || DEFAULT_ALLOWED_TYPES;
 
   return (
     <div className="flex-1 min-h-screen flex flex-col bg-slate-955 relative overflow-hidden pb-12">
@@ -2185,10 +2109,14 @@ export default function Dashboard() {
             setGeneratedPassword(null);
             setNewCanManageRules(false);
           }}
-          onCopyPassword={() => {
+          onCopyPassword={async () => {
             if (generatedPassword) {
-              navigator.clipboard.writeText(generatedPassword);
-              showToast("success", "Password copied to clipboard!");
+              try {
+                await navigator.clipboard.writeText(generatedPassword);
+                showToast("success", "Password copied to clipboard!");
+              } catch {
+                showToast("error", "Failed to copy password.");
+              }
             }
           }}
         />

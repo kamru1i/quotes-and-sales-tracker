@@ -1,13 +1,7 @@
 import { RecordItem } from '@/types';
 import { toast } from 'react-hot-toast';
-
-interface TauriWindow extends Window {
-  __TAURI__?: {
-    core: {
-      invoke: (cmd: string, args?: Record<string, unknown>) => Promise<string>;
-    };
-  };
-}
+import { isTauriEnv, invokeTauri } from '@/utils/tauri';
+import { stripSaleSuffix } from '@/utils/constants';
 
 // Helper function to format date from ISO string (or YYYY-MM-DD) to DD-MM-YYYY format
 export const formatDate = (dateStr: string | null | undefined): string => {
@@ -55,21 +49,22 @@ export const calculateSummaryStats = (records: RecordItem[]) => {
   let bike = 0;
   let sale = 0;
 
-  records.forEach(r => {
-    const type = r.file_type;
-    if (type === 'Quote') quote++;
-    else if (type === 'Requote') requote++;
-    else if (type === 'Requote Van') requoteVan++;
-    else if (type === 'Requote Bike') requoteBike++;
-    else if (type === 'Review') review++;
-    else if (type === 'Review Van') reviewVan++;
-    else if (type === 'Review Bike') reviewBike++;
-    else if (type === 'Individual Review') individualReview++;
-    else if (type === 'Other Site') otherSite++;
-    else if (type === 'Van') van++;
-    else if (type === 'Bike') bike++;
-    else if (type === 'Sale') sale++;
-  });
+  for (const r of records) {
+    switch (r.file_type) {
+      case 'Quote': quote++; break;
+      case 'Requote': requote++; break;
+      case 'Requote Van': requoteVan++; break;
+      case 'Requote Bike': requoteBike++; break;
+      case 'Review': review++; break;
+      case 'Review Van': reviewVan++; break;
+      case 'Review Bike': reviewBike++; break;
+      case 'Individual Review': individualReview++; break;
+      case 'Other Site': otherSite++; break;
+      case 'Van': van++; break;
+      case 'Bike': bike++; break;
+      case 'Sale': sale++; break;
+    }
+  }
 
   return {
     total: records.length - otherSite,
@@ -91,36 +86,30 @@ export const calculateSummaryStats = (records: RecordItem[]) => {
 // Export records list to CSV file (Microsoft Excel compatible with UTF-8 BOM)
 export const exportToCSV = (records: RecordItem[], fileName: string) => {
   const headers = ['Date', 'Submitted Time', 'File Name', 'Branch', 'Codename', 'Type'];
-  
-  const rows = records.map(r => {
-    const date = formatDate(r.submitted_at);
-    const time = formatTimeToAMPM(r.submitted_at);
-    return [
-      date,
-      time,
-      r.file_name.replace(/ \[(SOLD|UNSOLD)\]$/, ''),
-      r.branch_name,
-      r.codename,
-      r.file_type
-    ];
-  });
-  
+
+  const rows = records.map(r => [
+    formatDate(r.submitted_at),
+    formatTimeToAMPM(r.submitted_at),
+    stripSaleSuffix(r.file_name),
+    r.branch_name,
+    r.codename,
+    r.file_type
+  ]);
+
   const csvContent = [
     headers.join(','),
     ...rows.map(row => row.map(val => `"${String(val).replace(/"/g, '""')}"`).join(','))
   ].join('\n');
-  
+
   // Prepended \uFEFF Byte Order Mark (BOM) allows Excel to render non-ASCII characters (e.g. Bengali script) correctly
   const fullContent = '\uFEFF' + csvContent;
 
-  const isTauri = typeof window !== 'undefined' && (window as unknown as TauriWindow).__TAURI__ !== undefined;
-  if (isTauri) {
+  if (isTauriEnv()) {
     try {
       const encoder = new TextEncoder();
       const bytes = encoder.encode(fullContent);
-      const { invoke } = (window as unknown as TauriWindow).__TAURI__!.core;
-      invoke('save_file', { fileName: `${fileName}.csv`, content: Array.from(bytes) })
-        .then((savedPath: string) => {
+      invokeTauri<string>('save_file', { fileName: `${fileName}.csv`, content: Array.from(bytes) })
+        .then((savedPath) => {
           toast.success(`Excel saved to: ${savedPath}`);
         })
         .catch((err: unknown) => {
@@ -134,7 +123,7 @@ export const exportToCSV = (records: RecordItem[], fileName: string) => {
     }
     return;
   }
-  
+
   const blob = new Blob([fullContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -144,4 +133,5 @@ export const exportToCSV = (records: RecordItem[], fileName: string) => {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 };

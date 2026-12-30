@@ -7,6 +7,7 @@ import { Profile, ComplianceRule, RuleHistory } from '@/types';
 import { LoginCodesModal } from './LoginCodesModal';
 import { IPCheckerModal } from './IPCheckerModal';
 import { INSURANCE_DATABASE } from '@/utils/initialRulesData';
+import { getErrorMessage } from '@/utils/constants';
 import { 
   Search, 
   X, 
@@ -28,9 +29,32 @@ import {
   Globe
 } from 'lucide-react';
 
+type RuleCategory = ComplianceRule['category'];
+type RuleSubCategory = ComplianceRule['sub_category'];
+
+interface RuleInsertPayload {
+  category: RuleCategory;
+  sub_category: RuleSubCategory;
+  content: string;
+  company_name?: string;
+  company_tags?: string[];
+  title?: string;
+  extra_info?: string;
+  updated_by?: string;
+}
+
+interface RuleUpdatePayload {
+  content: string;
+  updated_by?: string;
+  company_name?: string;
+  company_tags?: string[];
+  title?: string;
+  extra_info?: string;
+}
+
 interface QuoteRulesPanelProps {
   profile: Profile | null;
-  sessionUser: any;
+  sessionUser: { id: string } | null;
   isOnline: boolean;
   showToast: (type: 'success' | 'error', text: string) => void;
 }
@@ -188,8 +212,8 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
   }, [isAddModalOpen, isEditModalOpen, ruleToDelete, isHistoryModalOpen, isLoginCodesModalOpen, isIPCheckerModalOpen]);
 
   // Form States for Add/Edit
-  const [formCategory, setFormCategory] = useState<'announcement' | 'fine' | 'universal' | 'company'>('company');
-  const [formSubCategory, setFormSubCategory] = useState<any>('common_rules');
+  const [formCategory, setFormCategory] = useState<RuleCategory>('company');
+  const [formSubCategory, setFormSubCategory] = useState<RuleSubCategory>('common_rules');
   const [formCompanyName, setFormCompanyName] = useState('');
   const [formCompanyTagsInput, setFormCompanyTagsInput] = useState('');
   const [formTitle, setFormTitle] = useState('');
@@ -202,6 +226,15 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
 
   const dropdownRef = useRef<HTMLDivElement>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+    };
+  }, []);
 
   // Fetch rules from Supabase
   const fetchRules = useCallback(async (silent = false) => {
@@ -215,10 +248,10 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
 
       if (error) throw error;
       
-      const uniqueRulesMap = new Map();
+      const uniqueRulesMap = new Map<string, ComplianceRule>();
       const duplicateIdsToDelete: string[] = [];
       
-      (data || []).forEach((r: any) => {
+      ((data || []) as ComplianceRule[]).forEach((r) => {
         const key = `${r.category}_${r.sub_category}_${r.company_name || ''}_${r.title || ''}_${r.content}`;
         if (!uniqueRulesMap.has(key)) {
           uniqueRulesMap.set(key, r);
@@ -286,7 +319,7 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
         return;
       }
 
-      const rowsToInsert: any[] = [];
+      const rowsToInsert: RuleInsertPayload[] = [];
 
       // 1. Global Announcements
       rowsToInsert.push({
@@ -489,7 +522,10 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
       await navigator.clipboard.writeText(text);
       setCopiedId(id);
       showToast('success', 'Copied to clipboard!');
-      setTimeout(() => setCopiedId(null), 2000);
+      if (copyTimeoutRef.current) {
+        clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = setTimeout(() => setCopiedId(null), 2000);
     } catch {
       showToast('error', 'Failed to copy.');
     }
@@ -509,7 +545,7 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
 
     try {
       setSubmitting(true);
-      const payload: any = {
+      const payload: RuleInsertPayload = {
         category: formCategory,
         sub_category: formSubCategory,
         content: formContent.trim(),
@@ -573,7 +609,7 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
 
     try {
       setSubmitting(true);
-      const payload: any = {
+      const payload: RuleUpdatePayload = {
         content: formContent.trim(),
         updated_by: sessionUser?.id
       };
@@ -639,8 +675,8 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
       showToast('success', 'Rule deleted successfully!');
       setRuleToDelete(null);
       await fetchRules(true);
-    } catch (err: any) {
-      console.error('Failed to delete rule:', err?.message || err, err?.details, err?.hint);
+    } catch (err: unknown) {
+      console.error('Failed to delete rule:', getErrorMessage(err), err);
       showToast('error', 'Error deleting rule.');
     } finally {
       setSubmitting(false);
@@ -698,9 +734,9 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
 
       setHistoryList([]);
       showToast('success', 'Rules history cleared successfully.');
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Error clearing rules history:', err);
-      showToast('error', err?.message || 'Failed to clear history.');
+      showToast('error', getErrorMessage(err, 'Failed to clear history.'));
     } finally {
       setHistoryLoading(false);
     }
@@ -716,10 +752,10 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
     setFormExtraInfo('');
   };
 
-  const handleOpenAddModal = (cat: 'announcement' | 'fine' | 'universal' | 'company', sub: string = 'common_rules') => {
+  const handleOpenAddModal = (cat: RuleCategory, sub: RuleSubCategory = 'common_rules') => {
     resetForm();
     setFormCategory(cat);
-    setFormSubCategory(sub as any);
+    setFormSubCategory(sub);
     if (cat === 'company' && selectedCompanyName) {
       setFormCompanyName(selectedCompanyName);
       const tags = selectedCompanyRules?.tags || [];
@@ -1265,14 +1301,13 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
                   <label className="block text-[11px] font-semibold text-slate-355 mb-1">Category</label>
                   <select
                     value={formCategory}
-                    onChange={(e: any) => {
-                      setFormCategory(e.target.value);
-                      if (e.target.value === 'announcement') {
+                    onChange={(e) => {
+                      const nextCategory = e.target.value as RuleCategory;
+                      setFormCategory(nextCategory);
+                      if (nextCategory === 'announcement') {
                         setFormSubCategory('nby_rule');
-                      } else if (e.target.value === 'universal') {
+                      } else if (nextCategory === 'universal') {
                         setFormSubCategory('employment');
-                      } else if (e.target.value === 'fine') {
-                        setFormSubCategory('common_rules');
                       } else {
                         setFormSubCategory('common_rules');
                       }
@@ -1289,20 +1324,20 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-355 mb-1">Sub Category</label>
                   {formCategory === 'company' ? (
-                    <select value={formSubCategory} onChange={(e) => setFormSubCategory(e.target.value as any)} className="block w-full px-3 py-2 bg-slate-955 border border-slate-800 rounded-lg text-white cursor-pointer">
+                    <select value={formSubCategory} onChange={(e) => setFormSubCategory(e.target.value as RuleSubCategory)} className="block w-full px-3 py-2 bg-slate-955 border border-slate-800 rounded-lg text-white cursor-pointer">
                       <option value="common_rules">Common Rule</option>
                       <option value="branch_priority">Branch Priority</option>
                       <option value="doc_extensions">DOC Driving Other Cars</option>
                     </select>
                   ) : formCategory === 'universal' ? (
-                    <select value={formSubCategory} onChange={(e) => setFormSubCategory(e.target.value as any)} className="block w-full px-3 py-2 bg-slate-955 border border-slate-800 rounded-lg text-white cursor-pointer">
+                    <select value={formSubCategory} onChange={(e) => setFormSubCategory(e.target.value as RuleSubCategory)} className="block w-full px-3 py-2 bg-slate-955 border border-slate-800 rounded-lg text-white cursor-pointer">
                       <option value="employment">Employment</option>
                       <option value="driver_and_usage">Driver & Car Usage</option>
                       <option value="license_and_residency">License & Residency</option>
                       <option value="file_processing">File Processing & Policies</option>
                     </select>
                   ) : formCategory === 'announcement' ? (
-                    <select value={formSubCategory} onChange={(e) => setFormSubCategory(e.target.value as any)} className="block w-full px-3 py-2 bg-slate-955 border border-slate-800 rounded-lg text-white cursor-pointer">
+                    <select value={formSubCategory} onChange={(e) => setFormSubCategory(e.target.value as RuleSubCategory)} className="block w-full px-3 py-2 bg-slate-955 border border-slate-800 rounded-lg text-white cursor-pointer">
                       <option value="nby_rule">NBY Rule</option>
                       <option value="general_pricing">General Pricing</option>
                     </select>
@@ -1722,34 +1757,6 @@ export const QuoteRulesPanel: React.FC<QuoteRulesPanelProps> = ({
         </div>,
         document.body
       )}
-
-      <style dangerouslySetInnerHTML={{ __html: `
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 5px;
-          height: 5px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background: transparent;
-          border-radius: 9999px;
-          transition: background 0.2s ease;
-        }
-        .custom-scrollbar:hover::-webkit-scrollbar-thumb {
-          background: rgba(148, 163, 184, 0.2);
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-          background: rgba(148, 163, 184, 0.35);
-        }
-        .animate-fade-in {
-          animation: fadeIn 0.2s ease-out;
-        }
-        @keyframes fadeIn {
-          from { opacity: 0; transform: scale(0.95); }
-          to { opacity: 1; transform: scale(1); }
-        }
-      `}} />
 
     </div>
   );

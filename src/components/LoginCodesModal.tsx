@@ -14,8 +14,7 @@ import {
   Edit, 
   Key, 
   User, 
-  AlertCircle,
-  Loader2
+  AlertCircle
 } from 'lucide-react';
 
 const DEFAULT_LOGIN_CODES: LoginCode[] = [
@@ -89,7 +88,7 @@ interface LoginCodesModalProps {
   isOpen: boolean;
   onClose: () => void;
   canEdit: boolean;
-  isOnline: boolean;
+  isOnline?: boolean;
   showToast: (type: 'success' | 'error', text: string) => void;
 }
 
@@ -97,13 +96,13 @@ export const LoginCodesModal: React.FC<LoginCodesModalProps> = ({
   isOpen,
   onClose,
   canEdit,
-  isOnline,
   showToast
 }) => {
   const [loginCodes, setLoginCodes] = useState<LoginCode[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Form Dialog States
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -145,13 +144,23 @@ export const LoginCodesModal: React.FC<LoginCodesModalProps> = ({
       console.warn('Could not load login codes from database, falling back to local list:', err);
       const stored = localStorage.getItem('local_login_codes');
       if (stored) {
-        setLoginCodes(JSON.parse(stored));
+        try {
+          setLoginCodes(JSON.parse(stored) as LoginCode[]);
+        } catch {
+          setLoginCodes(DEFAULT_LOGIN_CODES);
+        }
       } else {
         setLoginCodes(DEFAULT_LOGIN_CODES);
       }
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+    };
   }, []);
 
   useEffect(() => {
@@ -298,11 +307,16 @@ export const LoginCodesModal: React.FC<LoginCodesModalProps> = ({
   };
 
   // Copy code utility
-  const handleCopy = (code: string, id: string) => {
-    navigator.clipboard.writeText(code);
-    setCopiedId(id);
-    showToast('success', `Copied code "${code}" for ${id}`);
-    setTimeout(() => setCopiedId(null), 2000);
+  const handleCopy = async (code: string, id: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedId(id);
+      showToast('success', `Copied code "${code}" for ${id}`);
+      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = setTimeout(() => setCopiedId(null), 2000);
+    } catch {
+      showToast('error', 'Failed to copy code to clipboard.');
+    }
   };
 
   // Right Click Trigger
@@ -587,26 +601,6 @@ export const LoginCodesModal: React.FC<LoginCodesModalProps> = ({
         </div>
       )}
 
-      <style dangerouslySetInnerHTML={{ __html: `
-        .custom-scrollbar::-webkit-scrollbar {
-          width: 5px;
-          height: 5px;
-        }
-        .custom-scrollbar::-webkit-scrollbar-track {
-          background: transparent;
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb {
-          background: transparent;
-          border-radius: 9999px;
-          transition: background 0.2s ease;
-        }
-        .custom-scrollbar:hover::-webkit-scrollbar-thumb {
-          background: rgba(148, 163, 184, 0.2);
-        }
-        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-          background: rgba(148, 163, 184, 0.35);
-        }
-      `}} />
     </div>,
     document.body
   );

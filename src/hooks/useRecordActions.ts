@@ -358,22 +358,29 @@ export const useRecordActions = ({
     const recordIds = Object.keys(updatesMap);
     if (recordIds.length === 0) return true;
 
+    type RecordUpdatePayload = Partial<
+      Pick<RecordItem, 'file_name' | 'branch_name' | 'codename' | 'file_type' | 'submitted_at'>
+    >;
+
+    const normalizeUpdates = (rowUpdates: Partial<RecordItem>): RecordUpdatePayload => {
+      const dbUpdates: RecordUpdatePayload = {};
+      if (rowUpdates.file_name !== undefined) dbUpdates.file_name = rowUpdates.file_name;
+      if (rowUpdates.branch_name !== undefined) dbUpdates.branch_name = rowUpdates.branch_name.toUpperCase().trim();
+      if (rowUpdates.codename !== undefined) dbUpdates.codename = rowUpdates.codename.toUpperCase().trim();
+      if (rowUpdates.file_type !== undefined) dbUpdates.file_type = rowUpdates.file_type;
+      if (rowUpdates.submitted_at !== undefined) dbUpdates.submitted_at = rowUpdates.submitted_at;
+      return dbUpdates;
+    };
+
     setSubmitting(true);
     updateLastActivity();
 
     try {
       if (!navigator.onLine) {
         const pending = await getOfflineRecords();
-        
-        for (const id of recordIds) {
-          const updates = updatesMap[id];
-          const dbUpdates: any = {};
-          if (updates.file_name !== undefined) dbUpdates.file_name = updates.file_name;
-          if (updates.branch_name !== undefined) dbUpdates.branch_name = updates.branch_name.toUpperCase().trim();
-          if (updates.codename !== undefined) dbUpdates.codename = updates.codename.toUpperCase().trim();
-          if (updates.file_type !== undefined) dbUpdates.file_type = updates.file_type;
-          if (updates.submitted_at !== undefined) dbUpdates.submitted_at = updates.submitted_at;
 
+        for (const id of recordIds) {
+          const dbUpdates = normalizeUpdates(updatesMap[id]);
           const pendingInsert = pending.find(r => r.localId === id || r.id === id);
           if (pendingInsert && pendingInsert.action === 'insert') {
             if (pendingInsert.localId) {
@@ -388,14 +395,7 @@ export const useRecordActions = ({
         const cached = await getCacheData<RecordItem>('records_cache');
         const updatedCache = cached.map(r => {
           if (updatesMap[r.id]) {
-            const rowUpdates = updatesMap[r.id];
-            const dbUpdates: any = {};
-            if (rowUpdates.file_name !== undefined) dbUpdates.file_name = rowUpdates.file_name;
-            if (rowUpdates.branch_name !== undefined) dbUpdates.branch_name = rowUpdates.branch_name.toUpperCase().trim();
-            if (rowUpdates.codename !== undefined) dbUpdates.codename = rowUpdates.codename.toUpperCase().trim();
-            if (rowUpdates.file_type !== undefined) dbUpdates.file_type = rowUpdates.file_type;
-            if (rowUpdates.submitted_at !== undefined) dbUpdates.submitted_at = rowUpdates.submitted_at;
-
+            const dbUpdates = normalizeUpdates(updatesMap[r.id]);
             return {
               ...r,
               ...dbUpdates,
@@ -418,14 +418,7 @@ export const useRecordActions = ({
 
       // Online: Run all updates in parallel
       const updatePromises = recordIds.map(async (id) => {
-        const rowUpdates = updatesMap[id];
-        const dbUpdates: any = {};
-        if (rowUpdates.file_name !== undefined) dbUpdates.file_name = rowUpdates.file_name;
-        if (rowUpdates.branch_name !== undefined) dbUpdates.branch_name = rowUpdates.branch_name.toUpperCase().trim();
-        if (rowUpdates.codename !== undefined) dbUpdates.codename = rowUpdates.codename.toUpperCase().trim();
-        if (rowUpdates.file_type !== undefined) dbUpdates.file_type = rowUpdates.file_type;
-        if (rowUpdates.submitted_at !== undefined) dbUpdates.submitted_at = rowUpdates.submitted_at;
-
+        const dbUpdates = normalizeUpdates(updatesMap[id]);
         const { error } = await supabase
           .from('records')
           .update(dbUpdates)

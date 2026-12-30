@@ -191,13 +191,51 @@ export const deleteCacheItem = async (storeName: string, id: string): Promise<vo
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(storeName, 'readwrite');
-    transaction.oncomplete = () => db.close();
-    transaction.onerror = () => db.close();
-    
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      const err = transaction.error;
+      db.close();
+      reject(err);
+    };
+    transaction.onabort = () => {
+      const err = transaction.error;
+      db.close();
+      reject(err);
+    };
+
     const store = transaction.objectStore(storeName);
-    const request = store.delete(id);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
+    store.delete(id);
+  });
+};
+
+// Batch-delete multiple keys from a specific cache store in a single IndexedDB transaction
+export const deleteCacheItems = async (storeName: string, ids: string[]): Promise<void> => {
+  if (ids.length === 0) return;
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction(storeName, 'readwrite');
+    transaction.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    transaction.onerror = () => {
+      const err = transaction.error;
+      db.close();
+      reject(err);
+    };
+    transaction.onabort = () => {
+      const err = transaction.error;
+      db.close();
+      reject(err);
+    };
+
+    const store = transaction.objectStore(storeName);
+    for (const id of ids) {
+      store.delete(id);
+    }
   });
 };
 

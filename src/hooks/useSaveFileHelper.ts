@@ -2,10 +2,45 @@
 
 import { useState, useRef } from 'react';
 import { RecordItem, SavedDocument } from '@/types';
+import { isTauriEnv, invokeTauri } from '@/utils/tauri';
+import { stripSaleSuffix } from '@/utils/constants';
+import { generateUUID } from '@/utils/offlineSync';
+
+interface WritableFileStreamLike {
+  write: (data: string | BufferSource | Blob) => Promise<void>;
+  close: () => Promise<void>;
+}
+
+interface FileSystemFileHandleLike {
+  createWritable: () => Promise<WritableFileStreamLike>;
+}
+
+interface FileSystemDirectoryHandleLike {
+  name: string;
+  getDirectoryHandle: (name: string, options?: { create?: boolean }) => Promise<FileSystemDirectoryHandleLike>;
+  getFileHandle: (name: string, options?: { create?: boolean }) => Promise<FileSystemFileHandleLike>;
+}
+
+interface FilePickerWindow extends Window {
+  showDirectoryPicker?: () => Promise<FileSystemDirectoryHandleLike>;
+  showSaveFilePicker?: (options?: {
+    suggestedName?: string;
+    types?: Array<{ description?: string; accept: Record<string, string[]> }>;
+  }) => Promise<FileSystemFileHandleLike>;
+}
 
 interface UseSaveFileHelperOptions {
   showToast: (type: 'success' | 'error', text: string) => void;
 }
+
+const parseStoredJson = <T,>(key: string, fallback: T): T => {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+};
 
 export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
   // ── State ──────────────────────────────────────────────────────────
@@ -20,8 +55,7 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
         localStorage.setItem("quotes_sales_saved_docs_date", todayDate);
         return [];
       }
-      const saved = localStorage.getItem("quotes_sales_saved_record_ids");
-      return saved ? JSON.parse(saved) : [];
+      return parseStoredJson<string[]>("quotes_sales_saved_record_ids", []);
     }
     return [];
   });
@@ -32,16 +66,15 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
       if (savedDate !== todayDate) {
         return [];
       }
-      const saved = localStorage.getItem("quotes_sales_saved_documents");
-      return saved ? JSON.parse(saved) : [];
+      return parseStoredJson<SavedDocument[]>("quotes_sales_saved_documents", []);
     }
     return [];
   });
   const [savedFilePath, setSavedFilePath] = useState<string | null>(null);
   const [selectedRecordIdForSave, setSelectedRecordIdForSave] = useState<string | null>(null);
   const editorRef = useRef<HTMLDivElement>(null);
-  const fileHandlesRef = useRef<Record<string, any>>({});
-  const baseDirectoryHandleRef = useRef<any>(null);
+  const fileHandlesRef = useRef<Record<string, FileSystemFileHandleLike>>({});
+  const baseDirectoryHandleRef = useRef<FileSystemDirectoryHandleLike | null>(null);
   const [baseDirectory, setBaseDirectory] = useState<string | null>(() => {
     if (typeof window !== "undefined") {
       const savedDate = localStorage.getItem("quotes_sales_base_save_dir_date");
@@ -92,39 +125,38 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
     a.href = url;
     a.download = fileName;
     a.click();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // ── Handlers ───────────────────────────────────────────────────────
   const handleChooseDirectory = async () => {
     try {
-      const isTauri = typeof window !== "undefined" && (window as any).__TAURI__ !== undefined;
       const todayDate = new Date().toDateString();
 
-      if (isTauri) {
-        const { invoke } = (window as any).__TAURI__.core;
-        const selectedDir = await invoke("pick_directory") as string;
+      if (isTauriEnv()) {
+        const selectedDir = await invokeTauri<string>("pick_directory");
         setBaseDirectory(selectedDir);
         localStorage.setItem("quotes_sales_base_save_dir", selectedDir);
         localStorage.setItem("quotes_sales_base_save_dir_date", todayDate);
         showToast("success", `Save directory set to: ${selectedDir}`);
         return selectedDir;
-      } else {
-        if (typeof window !== "undefined" && "showDirectoryPicker" in window) {
-          const handle = await (window as any).showDirectoryPicker();
-          baseDirectoryHandleRef.current = handle;
-          
-          const label = `Local_Directory/${handle.name}`;
-          setBaseDirectory(label);
-          localStorage.setItem("quotes_sales_base_save_dir", label);
-          localStorage.setItem("quotes_sales_base_save_dir_date", todayDate);
-          showToast("success", `Save directory set to: ${handle.name}`);
-          return label;
-        } else {
-          showToast("error", "Directory picking is not supported by this browser. Files will download normally.");
-          return null;
-        }
       }
+
+      const pickerWindow = typeof window !== "undefined" ? (window as FilePickerWindow) : undefined;
+      if (pickerWindow?.showDirectoryPicker) {
+        const handle = await pickerWindow.showDirectoryPicker();
+        baseDirectoryHandleRef.current = handle;
+
+        const label = `Local_Directory/${handle.name}`;
+        setBaseDirectory(label);
+        localStorage.setItem("quotes_sales_base_save_dir", label);
+        localStorage.setItem("quotes_sales_base_save_dir_date", todayDate);
+        showToast("success", `Save directory set to: ${handle.name}`);
+        return label;
+      }
+
+      showToast("error", "Directory picking is not supported by this browser. Files will download normally.");
+      return null;
     } catch (err) {
       const errMsg = String(err);
       if (!errMsg.includes("AbortError") && !errMsg.includes("cancelled")) {
@@ -153,19 +185,17 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
 
     // 1. Get or choose base directory
     let currentBaseDir = baseDirectory;
-    const isTauri = typeof window !== "undefined" && (window as any).__TAURI__ !== undefined;
-    
+    const isTauri = isTauriEnv();
+
     if (isTauri) {
       if (!currentBaseDir) {
         currentBaseDir = await handleChooseDirectory();
         if (!currentBaseDir) return; // Cancelled
       }
-    } else {
-      if (typeof window !== "undefined" && "showDirectoryPicker" in window) {
-        if (!baseDirectoryHandleRef.current) {
-          currentBaseDir = await handleChooseDirectory();
-          if (!currentBaseDir) return; // Cancelled
-        }
+    } else if (typeof window !== "undefined" && "showDirectoryPicker" in window) {
+      if (!baseDirectoryHandleRef.current) {
+        currentBaseDir = await handleChooseDirectory();
+        if (!currentBaseDir) return; // Cancelled
       }
     }
 
@@ -181,7 +211,7 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
       }
     }
 
-    const cleanName = record.file_name.replace(/ \[(SOLD|UNSOLD)\]$/, "");
+    const cleanName = stripSaleSuffix(record.file_name);
     const generatedFileName = `${cleanName} ${record.branch_name} ${record.file_type}.docx`;
 
     try {
@@ -191,45 +221,41 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
       if (isTauri) {
         const encoder = new TextEncoder();
         const bytes = encoder.encode(wrappedHtml);
-        const { invoke } = (window as any).__TAURI__.core;
 
-        savedPath = await invoke("save_file_to_dir", {
+        savedPath = await invokeTauri<string>("save_file_to_dir", {
           baseDir: currentBaseDir,
           subFolder,
           fileName: generatedFileName,
           content: Array.from(bytes),
-        }) as string;
-      } else {
+        });
+      } else if (baseDirectoryHandleRef.current) {
         // Web Fallback: Use directory handle to write file
-        if (baseDirectoryHandleRef.current) {
-          try {
-            let targetDirHandle = baseDirectoryHandleRef.current;
-            if (subFolder) {
-              targetDirHandle = await baseDirectoryHandleRef.current.getDirectoryHandle(subFolder, { create: true });
-            }
-            const fileHandle = await targetDirHandle.getFileHandle(generatedFileName, { create: true });
-            const writable = await fileHandle.createWritable();
-            await writable.write(wrappedHtml);
-            await writable.close();
-            
-            savedPath = `Local_File/${baseDirectoryHandleRef.current.name}/${subFolder ? subFolder + "/" : ""}${generatedFileName}`;
-            fileHandlesRef.current[savedPath] = fileHandle;
-          } catch (writeErr) {
-            console.error("Failed to write to file handle:", writeErr);
-            fallbackDownload(wrappedHtml, generatedFileName);
-            savedPath = `Web_Downloads/${generatedFileName}`;
+        try {
+          let targetDirHandle = baseDirectoryHandleRef.current;
+          if (subFolder) {
+            targetDirHandle = await baseDirectoryHandleRef.current.getDirectoryHandle(subFolder, { create: true });
           }
-        } else {
+          const fileHandle = await targetDirHandle.getFileHandle(generatedFileName, { create: true });
+          const writable = await fileHandle.createWritable();
+          await writable.write(wrappedHtml);
+          await writable.close();
+
+          savedPath = `Local_File/${baseDirectoryHandleRef.current.name}/${subFolder ? subFolder + "/" : ""}${generatedFileName}`;
+          fileHandlesRef.current[savedPath] = fileHandle;
+        } catch (writeErr) {
+          console.error("Failed to write to file handle:", writeErr);
           fallbackDownload(wrappedHtml, generatedFileName);
           savedPath = `Web_Downloads/${generatedFileName}`;
         }
+      } else {
+        fallbackDownload(wrappedHtml, generatedFileName);
+        savedPath = `Web_Downloads/${generatedFileName}`;
       }
 
-      showToast("success", `File saved successfully!`);
+      showToast("success", "File saved successfully!");
 
-      const newDocId = crypto.randomUUID();
-      const newDoc = {
-        id: newDocId,
+      const newDoc: SavedDocument = {
+        id: generateUUID(),
         filename: generatedFileName,
         filePath: savedPath,
         htmlContent: editorHtml,
@@ -241,7 +267,7 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
       setSavedDocuments(updatedDocs);
       localStorage.setItem("quotes_sales_saved_documents", JSON.stringify(updatedDocs));
 
-      const updatedRecordIds = [...savedRecordIds, record.id];
+      const updatedRecordIds = Array.from(new Set([...savedRecordIds, record.id]));
       setSavedRecordIds(updatedRecordIds);
       localStorage.setItem("quotes_sales_saved_record_ids", JSON.stringify(updatedRecordIds));
 
@@ -267,19 +293,17 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
     }
 
     try {
-      const isTauri = typeof window !== "undefined" && (window as any).__TAURI__ !== undefined;
       const wrappedHtml = wrapHtmlForDocx(editorHtml);
 
-      if (isTauri) {
+      if (isTauriEnv()) {
         const encoder = new TextEncoder();
         const bytes = encoder.encode(wrappedHtml);
-        const { invoke } = (window as any).__TAURI__.core;
 
-        await invoke("overwrite_file", {
+        await invokeTauri<void>("overwrite_file", {
           filePath: savedFilePath,
           content: Array.from(bytes),
         });
-        showToast("success", `File updated successfully!`);
+        showToast("success", "File updated successfully!");
       } else {
         // Web Fallback: Check if file handle exists to overwrite
         const cachedHandle = fileHandlesRef.current[savedFilePath];
@@ -288,24 +312,31 @@ export const useSaveFileHelper = ({ showToast }: UseSaveFileHelperOptions) => {
             const writable = await cachedHandle.createWritable();
             await writable.write(wrappedHtml);
             await writable.close();
-            showToast("success", `File updated successfully!`);
+            showToast("success", "File updated successfully!");
           } catch (writeErr) {
             console.error("Failed to write to file handle:", writeErr);
-            const handle = await (window as any).showSaveFilePicker({
-              suggestedName: savedFilePath.split("/").pop() || "document.docx",
-              types: [{
-                description: 'Word Document (.docx)',
-                accept: {
-                  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx']
-                }
-              }]
-            });
-            const writable = await handle.createWritable();
-            await writable.write(wrappedHtml);
-            await writable.close();
-            
-            fileHandlesRef.current[savedFilePath] = handle;
-            showToast("success", `File updated successfully!`);
+            const pickerWindow = window as FilePickerWindow;
+            if (pickerWindow.showSaveFilePicker) {
+              const handle = await pickerWindow.showSaveFilePicker({
+                suggestedName: savedFilePath.split("/").pop() || "document.docx",
+                types: [{
+                  description: 'Word Document (.docx)',
+                  accept: {
+                    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx']
+                  }
+                }]
+              });
+              const writable = await handle.createWritable();
+              await writable.write(wrappedHtml);
+              await writable.close();
+
+              fileHandlesRef.current[savedFilePath] = handle;
+              showToast("success", "File updated successfully!");
+            } else {
+              const filename = savedFilePath.split("/").pop() || "document.docx";
+              fallbackDownload(wrappedHtml, filename);
+              showToast("success", `Updated file downloaded as ${filename}`);
+            }
           }
         } else {
           const filename = savedFilePath.split("/").pop() || "document.docx";

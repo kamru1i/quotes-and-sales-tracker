@@ -4,6 +4,7 @@ import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/utils/supabase";
 import { downloadLatestRelease, DownloadPlatform } from "@/utils/downloadHelper";
+import { isTauriEnv } from "@/utils/tauri";
 import { Lock, Mail, AlertCircle, Loader, Eye, EyeOff, Monitor, Apple } from "lucide-react";
 
 export default function LoginPage() {
@@ -25,8 +26,7 @@ export default function LoginPage() {
       document.documentElement.classList.add("dark");
     }
 
-    const isTauriEnv = typeof window !== 'undefined' && (window as unknown as { __TAURI__?: unknown }).__TAURI__ !== undefined;
-    setIsTauri(isTauriEnv);
+    setIsTauri(isTauriEnv());
   }, []);
 
   const handleDownload = async (platform: DownloadPlatform) => {

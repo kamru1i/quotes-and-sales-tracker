@@ -1,13 +1,20 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Search, Globe, Shield, AlertTriangle, CheckCircle, RefreshCw, Loader2, Info } from 'lucide-react';
+import { X, Search, Globe, AlertTriangle, CheckCircle, Loader2 } from 'lucide-react';
+import { isTauriEnv, invokeTauri } from '@/utils/tauri';
+import { getErrorMessage } from '@/utils/constants';
 
 interface IPCheckerModalProps {
   isOpen: boolean;
   onClose: () => void;
   showToast: (type: 'success' | 'error', text: string) => void;
+}
+
+interface CriminalIPScore {
+  inbound?: number;
+  outbound?: number;
 }
 
 interface SourceResult {
@@ -18,8 +25,277 @@ interface SourceResult {
   isProxyOrVpn?: boolean;
   riskDetails?: string[];
   error?: string;
-  rawData?: any;
+  score?: CriminalIPScore;
 }
+
+type JsonObject = Record<string, unknown>;
+
+interface SourceDefinition {
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+  parse: (data: JsonObject) => SourceResult;
+}
+
+const asString = (val: unknown): string | undefined =>
+  typeof val === 'string' && val.length > 0 ? val : undefined;
+
+const asBool = (val: unknown): boolean => val === true;
+
+const asObject = (val: unknown): JsonObject | undefined =>
+  typeof val === 'object' && val !== null ? (val as JsonObject) : undefined;
+
+const formatLocation = (...parts: Array<string | undefined>): string =>
+  parts.filter(Boolean).join(', ');
+
+const getEnvOrFallback = (val: string | undefined, fallback: string): string => {
+  if (!val || val === 'undefined' || val === 'null' || val.trim() === '') {
+    return fallback;
+  }
+  return val;
+};
+
+const extractErrorMessage = (errorVal: unknown, fallback: string): string => {
+  if (typeof errorVal === 'string' && errorVal.trim()) return errorVal;
+  const obj = asObject(errorVal);
+  if (obj) {
+    return asString(obj.error_message) || asString(obj.title) || asString(obj.message) || fallback;
+  }
+  return fallback;
+};
+
+const buildSourceDefinitions = (ip: string): SourceDefinition[] => {
+  const encodedIp = encodeURIComponent(ip);
+  const keys = {
+    ip2location: getEnvOrFallback(process.env.NEXT_PUBLIC_IP2LOCATION_KEY, '1E4F8D829EB655156668EFD8905579A6'),
+    criminalip: getEnvOrFallback(process.env.NEXT_PUBLIC_CRIMINALIP_KEY, 'xXpD3Dop7ZadNywdkiRYDm1IOhuONgFV1m1QMIm7RhUJ638i50sjUJ858Kxi'),
+    ipinfo: getEnvOrFallback(process.env.NEXT_PUBLIC_IPINFO_TOKEN, '292d4695dfb892'),
+  };
+
+  return [
+    {
+      name: 'IPLocation.net',
+      url: `https://api.iplocation.net/?ip=${encodedIp}`,
+      parse: (data) => {
+        if (data.error || data.response_code !== '200') {
+          return {
+            success: false,
+            error: extractErrorMessage(data.error, asString(data.response_message) || 'Fetch failed'),
+          };
+        }
+        return {
+          success: true,
+          countryCode: asString(data.country_code2),
+          countryName: asString(data.country_name),
+          isp: asString(data.isp),
+          isProxyOrVpn: false,
+        };
+      },
+    },
+    {
+      name: 'IPWho.is',
+      url: `https://ipwho.is/${encodedIp}`,
+      parse: (data) => {
+        if (data.error || data.success !== true) {
+          return {
+            success: false,
+            error: extractErrorMessage(data.error, asString(data.message) || 'Lookup failed'),
+          };
+        }
+        const security = asObject(data.security);
+        const connection = asObject(data.connection);
+        const risks: string[] = [];
+        const isVpn = asBool(security?.vpn);
+        const isProxy = asBool(security?.proxy);
+        const isTor = asBool(security?.tor);
+        if (isVpn) risks.push('VPN');
+        if (isProxy) risks.push('Proxy');
+        if (isTor) risks.push('Tor exit node');
+
+        return {
+          success: true,
+          countryCode: asString(data.country_code),
+          countryName: formatLocation(asString(data.city), asString(data.region), asString(data.country)),
+          isp: asString(connection?.isp),
+          isProxyOrVpn: isVpn || isProxy || isTor,
+          riskDetails: risks,
+        };
+      },
+    },
+    {
+      name: 'IP-API.com',
+      url: `http://ip-api.com/json/${encodedIp}?fields=status,message,country,countryCode,region,regionName,city,isp,org,as,proxy,hosting,query`,
+      parse: (data) => {
+        if (data.error || data.status !== 'success') {
+          return {
+            success: false,
+            error: extractErrorMessage(data.error, asString(data.message) || 'Lookup failed'),
+          };
+        }
+        const risks: string[] = [];
+        const isProxy = asBool(data.proxy);
+        const isHosting = asBool(data.hosting);
+        if (isProxy) risks.push('Proxy/VPN');
+        if (isHosting) risks.push('Hosting/Data Center');
+
+        return {
+          success: true,
+          countryCode: asString(data.countryCode),
+          countryName: formatLocation(asString(data.city), asString(data.regionName), asString(data.country)),
+          isp: asString(data.isp) || asString(data.org),
+          isProxyOrVpn: isProxy || isHosting,
+          riskDetails: risks,
+        };
+      },
+    },
+    {
+      name: 'IP2Location.io',
+      url: `https://api.ip2location.io/?key=${encodeURIComponent(keys.ip2location)}&ip=${encodedIp}`,
+      parse: (data) => {
+        if (data.error) {
+          return {
+            success: false,
+            error: extractErrorMessage(data.error, 'Lookup failed'),
+          };
+        }
+        const isProxy = asBool(data.is_proxy);
+        const risks: string[] = isProxy ? ['Proxy/VPN/Tor'] : [];
+
+        return {
+          success: true,
+          countryCode: asString(data.country_code),
+          countryName: formatLocation(asString(data.city_name), asString(data.region_name), asString(data.country_name)),
+          isp: asString(data.as),
+          isProxyOrVpn: isProxy,
+          riskDetails: risks,
+        };
+      },
+    },
+    {
+      name: 'CriminalIP.io',
+      url: `https://api.criminalip.io/v1/ip/summary?ip=${encodedIp}`,
+      headers: { 'x-api-key': keys.criminalip },
+      parse: (data) => {
+        if (data.error) {
+          return {
+            success: false,
+            error: extractErrorMessage(data.error, 'Lookup failed'),
+          };
+        }
+        const scoreObj = asObject(data.score);
+        const scoreIn = typeof scoreObj?.inbound === 'number' ? scoreObj.inbound : 1;
+        const scoreOut = typeof scoreObj?.outbound === 'number' ? scoreObj.outbound : 1;
+        const risks: string[] = scoreIn > 3 || scoreOut > 3 ? ['High Risk Level'] : [];
+
+        return {
+          success: true,
+          countryCode: asString(data.country_code),
+          countryName: formatLocation(asString(data.city), asString(data.region), asString(data.country)),
+          isp: asString(data.isp) || asString(data.org_name),
+          isProxyOrVpn: scoreIn > 3,
+          riskDetails: risks,
+          score: scoreObj ? { inbound: scoreIn, outbound: scoreOut } : undefined,
+        };
+      },
+    },
+    {
+      name: 'IPInfo.io',
+      url: `https://ipinfo.io/${encodedIp}/json?token=${encodeURIComponent(keys.ipinfo)}`,
+      parse: (data) => {
+        if (data.error) {
+          return {
+            success: false,
+            error: extractErrorMessage(data.error, 'Lookup failed'),
+          };
+        }
+        const privacy = asObject(data.privacy);
+        const isVpn = asBool(privacy?.vpn);
+        const isProxy = asBool(privacy?.proxy);
+        const isTor = asBool(privacy?.tor);
+        const isHosting = asBool(privacy?.hosting);
+        const risks: string[] = [];
+        if (isVpn) risks.push('VPN');
+        if (isProxy) risks.push('Proxy');
+        if (isTor) risks.push('Tor Exit');
+        if (isHosting) risks.push('Hosting/Data Center');
+
+        return {
+          success: true,
+          countryCode: asString(data.country),
+          countryName: formatLocation(asString(data.city), asString(data.region), asString(data.country)),
+          isp: asString(data.org),
+          isProxyOrVpn: isVpn || isProxy || isTor || isHosting,
+          riskDetails: risks,
+        };
+      },
+    },
+  ];
+};
+
+const secureFetch = async (url: string, headers?: Record<string, string>): Promise<JsonObject> => {
+  if (isTauriEnv()) {
+    try {
+      const resJsonStr = await invokeTauri<string>('fetch_ip_data', { url, headers });
+      return JSON.parse(resJsonStr) as JsonObject;
+    } catch (err) {
+      console.warn('Tauri native fetch failed, falling back to browser proxy:', err);
+    }
+  }
+
+  // If running in local browser development (localhost)
+  const isLocalhost =
+    typeof window !== 'undefined' &&
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+  if (isLocalhost) {
+    let localUrl = url;
+    if (url.includes('api.ip2location.io')) {
+      localUrl = url.replace('https://api.ip2location.io', '/api-proxy/ip2location');
+    } else if (url.includes('api.criminalip.io')) {
+      localUrl = url.replace('https://api.criminalip.io', '/api-proxy/criminalip');
+    }
+
+    try {
+      const res = await fetch(localUrl, { headers });
+      if (res.ok) return (await res.json()) as JsonObject;
+    } catch (err) {
+      console.warn('Local Next.js proxy failed, falling back to public proxies:', err);
+    }
+  }
+
+  // Web browser fallback logic for CORS-restricted endpoints
+  const needsProxy = url.includes('ip2location.io') || url.includes('criminalip.io') || url.startsWith('http:');
+
+  if (needsProxy) {
+    try {
+      const proxyUrl = `https://corsproxy.io/?url=${encodeURIComponent(url)}`;
+      const res = await fetch(proxyUrl, { headers });
+      if (res.ok) {
+        return (await res.json()) as JsonObject;
+      }
+    } catch (err) {
+      console.warn('corsproxy.io failed, trying allorigins:', err);
+    }
+
+    try {
+      const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
+      const res = await fetch(proxyUrl);
+      if (res.ok) {
+        const json = (await res.json()) as { contents?: string };
+        if (json.contents) {
+          return JSON.parse(json.contents) as JsonObject;
+        }
+      }
+    } catch (err) {
+      console.warn('allorigins proxy failed:', err);
+    }
+  }
+
+  // Direct fetch fallback
+  const res = await fetch(url, { headers });
+  if (!res.ok) throw new Error(`HTTP error ${res.status}`);
+  return (await res.json()) as JsonObject;
+};
 
 export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose, showToast }) => {
   const [ipInput, setIpInput] = useState('');
@@ -28,30 +304,28 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
   const [checkRan, setCheckRan] = useState(false);
   const [results, setResults] = useState<Record<string, SourceResult>>({});
 
-  const detectMyIP = async () => {
+  const detectMyIP = useCallback(async () => {
     setDetectingIP(true);
     const delayPromise = new Promise((resolve) => setTimeout(resolve, 450));
     try {
-      const isTauri = typeof window !== 'undefined' && (window as any).__TAURI__ !== undefined;
       let ipDetected = '';
-      
-      if (isTauri) {
+
+      if (isTauriEnv()) {
         try {
-          const { invoke } = (window as any).__TAURI__.core;
-          const resJsonStr = await invoke('detect_my_ip');
-          const data = JSON.parse(resJsonStr);
-          if (data && data.ip) {
+          const resJsonStr = await invokeTauri<string>('detect_my_ip');
+          const data = JSON.parse(resJsonStr) as { ip?: string };
+          if (data?.ip) {
             ipDetected = data.ip;
           }
         } catch (err) {
           console.warn('Tauri native IP detection failed, falling back to browser:', err);
         }
       }
-      
+
       if (!ipDetected) {
         const res = await fetch('https://api.ipify.org?format=json');
-        const data = await res.json();
-        if (data && data.ip) {
+        const data = (await res.json()) as { ip?: string };
+        if (data?.ip) {
           ipDetected = data.ip;
         }
       }
@@ -65,87 +339,18 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
     } finally {
       setDetectingIP(false);
     }
-  };
+  }, []);
 
-  // Detect user's own IP on mount
+  // Detect user's own IP on open
   useEffect(() => {
     if (isOpen) {
       detectMyIP();
     }
-  }, [isOpen]);
-
-  const secureFetch = async (url: string, headers?: Record<string, string>): Promise<any> => {
-    const isTauri = typeof window !== 'undefined' && (window as any).__TAURI__ !== undefined;
-    
-    if (isTauri) {
-      try {
-        const { invoke } = (window as any).__TAURI__.core;
-        const resJsonStr = await invoke('fetch_ip_data', { url, headers });
-        return JSON.parse(resJsonStr);
-      } catch (err: any) {
-        console.warn('Tauri native fetch failed, falling back to browser proxy:', err);
-      }
-    }
-    
-    // If running in local browser development (localhost)
-    const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    
-    if (isLocalhost) {
-      let localUrl = url;
-      if (url.includes('api.ip2location.io')) {
-        localUrl = url.replace('https://api.ip2location.io', '/api-proxy/ip2location');
-      } else if (url.includes('api.criminalip.io')) {
-        localUrl = url.replace('https://api.criminalip.io', '/api-proxy/criminalip');
-      }
-      
-      try {
-        const res = await fetch(localUrl, { headers });
-        if (res.ok) return await res.json();
-      } catch (err) {
-        console.warn('Local Next.js proxy failed, falling back to public proxies:', err);
-      }
-    }
-
-    // Web browser fallback logic for CORS-restricted endpoints
-    const needsProxy = url.includes('ip2location.io') || url.includes('criminalip.io') || url.startsWith('http:');
-    
-    if (needsProxy) {
-      // Try corsproxy.io (supports headers)
-      try {
-        const proxyUrl = `https://corsproxy.io/?url=${encodeURIComponent(url)}`;
-        const res = await fetch(proxyUrl, { headers });
-        if (res.ok) {
-          return await res.json();
-        }
-      } catch (err) {
-        console.warn('corsproxy.io failed, trying allorigins:', err);
-      }
-      
-      // Try allorigins JSON proxy wrapper as backup
-      try {
-        const proxyUrl = `https://api.allorigins.win/get?url=${encodeURIComponent(url)}`;
-        const res = await fetch(proxyUrl);
-        if (res.ok) {
-          const json = await res.json();
-          if (json.contents) {
-            return JSON.parse(json.contents);
-          }
-        }
-      } catch (err) {
-        console.warn('allorigins proxy failed:', err);
-      }
-    }
-
-    // Direct fetch fallback
-    const res = await fetch(url, { headers });
-    if (!res.ok) throw new Error(`HTTP error ${res.status}`);
-    return res.json();
-  };
+  }, [isOpen, detectMyIP]);
 
   const handleSearch = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    
-    // Simple validation
+
     const ip = ipInput.trim();
     if (!ip) {
       showToast('error', 'Please enter a valid IP address.');
@@ -156,297 +361,43 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
     setCheckRan(true);
     setResults({});
 
-    const getVal = (val: string | undefined, fallback: string) => {
-      if (!val || val === 'undefined' || val === 'null' || val.trim() === '') {
-        return fallback;
-      }
-      return val;
-    };
-
-    const keys = {
-      ip2location: getVal(process.env.NEXT_PUBLIC_IP2LOCATION_KEY, '1E4F8D829EB655156668EFD8905579A6'),
-      criminalip: getVal(process.env.NEXT_PUBLIC_CRIMINALIP_KEY, 'xXpD3Dop7ZadNywdkiRYDm1IOhuONgFV1m1QMIm7RhUJ638i50sjUJ858Kxi'),
-      ipinfo: getVal(process.env.NEXT_PUBLIC_IPINFO_TOKEN, '292d4695dfb892'),
-    };
-
-    // ─── QUERY SOURCE 1: IPLOCATION.NET ───
-    const fetchIPLocationNet = async (): Promise<SourceResult> => {
-      try {
-        const data = await secureFetch(`https://api.iplocation.net/?ip=${ip}`);
-        if (data.response_code !== '200') throw new Error(data.response_message || 'Fetch failed');
-        
-        return {
-          success: true,
-          countryCode: data.country_code2,
-          countryName: data.country_name,
-          isp: data.isp,
-          isProxyOrVpn: false,
-          rawData: data
-        };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Request failed' };
-      }
-    };
-
-    // ─── QUERY SOURCE 2: IPWHO.IS ───
-    const fetchIPWhoIs = async (): Promise<SourceResult> => {
-      try {
-        const data = await secureFetch(`https://ipwho.is/${ip}`);
-        if (!data.success) throw new Error(data.message || 'Lookup failed');
-
-        const risks: string[] = [];
-        const isVpn = data.security?.vpn === true;
-        const isProxy = data.security?.proxy === true;
-        const isTor = data.security?.tor === true;
-        if (isVpn) risks.push('VPN');
-        if (isProxy) risks.push('Proxy');
-        if (isTor) risks.push('Tor exit node');
-
-        return {
-          success: true,
-          countryCode: data.country_code,
-          countryName: `${data.city ? data.city + ', ' : ''}${data.region ? data.region + ', ' : ''}${data.country || ''}`,
-          isp: data.connection?.isp,
-          isProxyOrVpn: isVpn || isProxy || isTor,
-          riskDetails: risks,
-          rawData: data
-        };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Request failed' };
-      }
-    };
-
-    // ─── QUERY SOURCE 3: IP-API.COM ───
-    const fetchIPApi = async (): Promise<SourceResult> => {
-      try {
-        const data = await secureFetch(`http://ip-api.com/json/${ip}?fields=status,message,country,countryCode,region,regionName,city,isp,org,as,proxy,hosting,query`);
-        if (data.status !== 'success') throw new Error(data.message || 'Lookup failed');
-
-        const risks: string[] = [];
-        if (data.proxy) risks.push('Proxy/VPN');
-        if (data.hosting) risks.push('Hosting/Data Center');
-
-        return {
-          success: true,
-          countryCode: data.countryCode,
-          countryName: `${data.city ? data.city + ', ' : ''}${data.regionName ? data.regionName + ', ' : ''}${data.country || ''}`,
-          isp: data.isp || data.org,
-          isProxyOrVpn: data.proxy === true || data.hosting === true,
-          riskDetails: risks,
-          rawData: data
-        };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Request failed' };
-      }
-    };
-
-    // ─── QUERY SOURCE 4: IP2LOCATION.IO ───
-    const fetchIP2LocationIo = async (): Promise<SourceResult> => {
-      try {
-        const data = await secureFetch(`https://api.ip2location.io/?key=${keys.ip2location}&ip=${ip}`);
-        if (data.error) throw new Error(data.error.error_message || 'Lookup failed');
-
-        const risks: string[] = [];
-        const isProxy = data.is_proxy === true;
-        if (isProxy) risks.push('Proxy/VPN/Tor');
-
-        return {
-          success: true,
-          countryCode: data.country_code,
-          countryName: `${data.city_name ? data.city_name + ', ' : ''}${data.region_name ? data.region_name + ', ' : ''}${data.country_name || ''}`,
-          isp: data.as,
-          isProxyOrVpn: isProxy,
-          riskDetails: risks,
-          rawData: data
-        };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Request failed' };
-      }
-    };
-
-    // ─── QUERY SOURCE 5: CRIMINALIP.IO ───
-    const fetchCriminalIP = async (): Promise<SourceResult> => {
-      try {
-        const data = await secureFetch(`https://api.criminalip.io/v1/ip/summary?ip=${ip}`, {
-          'x-api-key': keys.criminalip
-        });
-        
-        const risks: string[] = [];
-        const scoreIn = data.score?.inbound || 1;
-        const scoreOut = data.score?.outbound || 1;
-
-        if (scoreIn > 3 || scoreOut > 3) risks.push("High Risk Level");
-
-        return {
-          success: true,
-          countryCode: data.country_code,
-          countryName: `${data.city ? data.city + ', ' : ''}${data.region ? data.region + ', ' : ''}${data.country || ''}`,
-          isp: data.isp || data.org_name,
-          isProxyOrVpn: scoreIn > 3,
-          riskDetails: risks,
-          rawData: data
-        };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Request failed' };
-      }
-    };
-
-    // ─── QUERY SOURCE 6: IPINFO.IO ───
-    const fetchIPInfoIo = async (): Promise<SourceResult> => {
-      try {
-        const data = await secureFetch(`https://ipinfo.io/${ip}/json?token=${keys.ipinfo}`);
-        
-        const risks: string[] = [];
-        const isVpn = data.privacy?.vpn === true;
-        const isProxy = data.privacy?.proxy === true;
-        const isTor = data.privacy?.tor === true;
-        const isHosting = data.privacy?.hosting === true;
-
-        if (isVpn) risks.push('VPN');
-        if (isProxy) risks.push('Proxy');
-        if (isTor) risks.push('Tor Exit');
-        if (isHosting) risks.push('Hosting/Data Center');
-
-        return {
-          success: true,
-          countryCode: data.country,
-          countryName: `${data.city ? data.city + ', ' : ''}${data.region ? data.region + ', ' : ''}${data.country || ''}`,
-          isp: data.org,
-          isProxyOrVpn: isVpn || isProxy || isTor || isHosting,
-          riskDetails: risks,
-          rawData: data
-        };
-      } catch (err: any) {
-        return { success: false, error: err?.message || 'Request failed' };
-      }
-    };
+    const sources = buildSourceDefinitions(ip);
 
     // ─── TAURI DESKTOP: TRUE PARALLEL NATIVE BATCH FETCH ───
-    const isTauri = typeof window !== 'undefined' && (window as any).__TAURI__ !== undefined;
-
-    if (isTauri) {
+    if (isTauriEnv()) {
       try {
-        const { invoke } = (window as any).__TAURI__.core;
-        
-        const batchRequests = [
-          { url: `https://api.iplocation.net/?ip=${ip}`, headers: null },
-          { url: `https://ipwho.is/${ip}`, headers: null },
-          { url: `http://ip-api.com/json/${ip}?fields=status,message,country,countryCode,region,regionName,city,isp,org,as,proxy,hosting,query`, headers: null },
-          { url: `https://api.ip2location.io/?key=${keys.ip2location}&ip=${ip}`, headers: null },
-          { url: `https://api.criminalip.io/v1/ip/summary?ip=${ip}`, headers: { 'x-api-key': keys.criminalip } },
-          { url: `https://ipinfo.io/${ip}/json?token=${keys.ipinfo}`, headers: null },
-        ];
+        const batchRequests = sources.map((src) => ({
+          url: src.url,
+          headers: src.headers ?? null,
+        }));
 
         const delayPromise = new Promise((resolve) => setTimeout(resolve, 550));
         const [rawResults] = await Promise.all([
-          invoke('fetch_ip_batch', { requests: batchRequests }) as Promise<string[]>,
+          invokeTauri<string[]>('fetch_ip_batch', { requests: batchRequests }),
           delayPromise,
         ]);
 
-        // Parse each result using inline parsers
-        const parsers: Array<{ name: string; parse: (data: any) => SourceResult }> = [
-          {
-            name: 'IPLocation.net',
-            parse: (data) => {
-              if (data.error || data.response_code !== '200') return { success: false, error: data.error || data.response_message || 'Fetch failed' };
-              return { success: true, countryCode: data.country_code2, countryName: data.country_name, isp: data.isp, isProxyOrVpn: false, rawData: data };
-            }
-          },
-          {
-            name: 'IPWho.is',
-            parse: (data) => {
-              if (data.error || !data.success) return { success: false, error: data.error || data.message || 'Lookup failed' };
-              const risks: string[] = [];
-              if (data.security?.vpn) risks.push('VPN');
-              if (data.security?.proxy) risks.push('Proxy');
-              if (data.security?.tor) risks.push('Tor exit node');
-              return {
-                success: true, countryCode: data.country_code,
-                countryName: `${data.city ? data.city + ', ' : ''}${data.region ? data.region + ', ' : ''}${data.country || ''}`,
-                isp: data.connection?.isp, isProxyOrVpn: risks.length > 0, riskDetails: risks, rawData: data
-              };
-            }
-          },
-          {
-            name: 'IP-API.com',
-            parse: (data) => {
-              if (data.error || data.status !== 'success') return { success: false, error: data.error || data.message || 'Lookup failed' };
-              const risks: string[] = [];
-              if (data.proxy) risks.push('Proxy/VPN');
-              if (data.hosting) risks.push('Hosting/Data Center');
-              return {
-                success: true, countryCode: data.countryCode,
-                countryName: `${data.city ? data.city + ', ' : ''}${data.regionName ? data.regionName + ', ' : ''}${data.country || ''}`,
-                isp: data.isp || data.org, isProxyOrVpn: data.proxy === true || data.hosting === true, riskDetails: risks, rawData: data
-              };
-            }
-          },
-          {
-            name: 'IP2Location.io',
-            parse: (data) => {
-              if (data.error) return { success: false, error: typeof data.error === 'object' ? data.error.error_message : data.error };
-              const risks: string[] = [];
-              if (data.is_proxy) risks.push('Proxy/VPN/Tor');
-              return {
-                success: true, countryCode: data.country_code,
-                countryName: `${data.city_name ? data.city_name + ', ' : ''}${data.region_name ? data.region_name + ', ' : ''}${data.country_name || ''}`,
-                isp: data.as, isProxyOrVpn: data.is_proxy === true, riskDetails: risks, rawData: data
-              };
-            }
-          },
-          {
-            name: 'CriminalIP.io',
-            parse: (data) => {
-              if (data.error) return { success: false, error: data.error };
-              const risks: string[] = [];
-              const scoreIn = data.score?.inbound || 1;
-              const scoreOut = data.score?.outbound || 1;
-              if (scoreIn > 3 || scoreOut > 3) risks.push("High Risk Level");
-              return {
-                success: true, countryCode: data.country_code,
-                countryName: `${data.city ? data.city + ', ' : ''}${data.region ? data.region + ', ' : ''}${data.country || ''}`,
-                isp: data.isp || data.org_name, isProxyOrVpn: scoreIn > 3, riskDetails: risks, rawData: data
-              };
-            }
-          },
-          {
-            name: 'IPInfo.io',
-            parse: (data) => {
-              if (data.error) return { success: false, error: typeof data.error === 'object' ? data.error.title : data.error };
-              const risks: string[] = [];
-              if (data.privacy?.vpn) risks.push('VPN');
-              if (data.privacy?.proxy) risks.push('Proxy');
-              if (data.privacy?.tor) risks.push('Tor Exit');
-              if (data.privacy?.hosting) risks.push('Hosting/Data Center');
-              return {
-                success: true, countryCode: data.country,
-                countryName: `${data.city ? data.city + ', ' : ''}${data.region ? data.region + ', ' : ''}${data.country || ''}`,
-                isp: data.org, isProxyOrVpn: !!(data.privacy?.vpn || data.privacy?.proxy || data.privacy?.tor || data.privacy?.hosting),
-                riskDetails: risks, rawData: data
-              };
-            }
-          }
-        ];
-
         const parsed: Record<string, SourceResult> = {};
         rawResults.forEach((raw, i) => {
+          const source = sources[i];
+          if (!source) return;
           try {
-            const data = JSON.parse(raw);
-            parsed[parsers[i].name] = parsed[parsers[i].name] || parsers[i].parse(data);
+            const data = JSON.parse(raw) as JsonObject;
+            parsed[source.name] = source.parse(data);
           } catch {
-            parsed[parsers[i].name] = { success: false, error: 'Failed to parse response' };
+            parsed[source.name] = { success: false, error: 'Failed to parse response' };
           }
         });
 
         setResults(parsed);
         setLoading(false);
-      } catch (err: any) {
+        return;
+      } catch (err) {
         console.warn('Tauri batch fetch failed:', err);
-        const errorMsg = err?.message || (typeof err === 'object' ? JSON.stringify(err) : String(err));
+        const errorMsg = getErrorMessage(err, 'Native request failed');
         const parsed: Record<string, SourceResult> = {};
-        const sourceNames = ['IPLocation.net', 'IPWho.is', 'IP-API.com', 'IP2Location.io', 'CriminalIP.io', 'IPInfo.io'];
-        sourceNames.forEach(name => {
-          parsed[name] = { success: false, error: `Tauri error: ${errorMsg}` };
+        sources.forEach((src) => {
+          parsed[src.name] = { success: false, error: `Tauri error: ${errorMsg}` };
         });
         setResults(parsed);
         setLoading(false);
@@ -457,28 +408,20 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
     // ─── BROWSER FALLBACK: Promise.all with secureFetch ───
     const delayPromise = new Promise((resolve) => setTimeout(resolve, 550));
     const [fetchedResults] = await Promise.all([
-      Promise.all([
-        fetchIPLocationNet(),
-        fetchIPWhoIs(),
-        fetchIPApi(),
-        fetchIP2LocationIo(),
-        fetchCriminalIP(),
-        fetchIPInfoIo()
-      ]),
-      delayPromise
+      Promise.all(
+        sources.map(async (src): Promise<[string, SourceResult]> => {
+          try {
+            const data = await secureFetch(src.url, src.headers);
+            return [src.name, src.parse(data)];
+          } catch (err) {
+            return [src.name, { success: false, error: getErrorMessage(err, 'Request failed') }];
+          }
+        }),
+      ),
+      delayPromise,
     ]);
 
-    const [iploc, whois, ipapi, ip2loc, criminal, ipinfo] = fetchedResults;
-
-    setResults({
-      'IPLocation.net': iploc,
-      'IPWho.is': whois,
-      'IP-API.com': ipapi,
-      'IP2Location.io': ip2loc,
-      'CriminalIP.io': criminal,
-      'IPInfo.io': ipinfo
-    });
-
+    setResults(Object.fromEntries(fetchedResults));
     setLoading(false);
   };
 
@@ -491,11 +434,11 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
 
   // Compute final safety validation
   const totalSources = Object.keys(results).length;
-  const successfulSources = Object.values(results).filter(r => r.success);
+  const successfulSources = Object.values(results).filter((r) => r.success);
   const countryMismatches = successfulSources.filter(
-    r => r.countryCode && r.countryCode.toUpperCase() !== 'GB' && r.countryCode.toUpperCase() !== 'UK'
+    (r) => r.countryCode && r.countryCode.toUpperCase() !== 'GB' && r.countryCode.toUpperCase() !== 'UK'
   );
-  const detectedProxies = successfulSources.filter(r => r.isProxyOrVpn);
+  const detectedProxies = successfulSources.filter((r) => r.isProxyOrVpn);
 
   const isGeoSafe = successfulSources.length > 0 && countryMismatches.length === 0;
   const isSecuritySafe = detectedProxies.length === 0;
@@ -503,25 +446,25 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
 
   const calculateSafetyScore = () => {
     if (successfulSources.length === 0) return 0;
-    
+
     let totalScore = 0;
-    successfulSources.forEach(src => {
+    successfulSources.forEach((src) => {
       let srcScore = 0;
-      
+
       // 1. Location check (50% weight)
       const isUK = src.countryCode?.toUpperCase() === 'GB' || src.countryCode?.toUpperCase() === 'UK';
       if (isUK) {
         srcScore += 50;
       }
-      
+
       // 2. Security check (50% weight)
       if (!src.isProxyOrVpn) {
         srcScore += 50;
       }
-      
+
       totalScore += srcScore;
     });
-    
+
     return Math.round(totalScore / successfulSources.length);
   };
 
@@ -539,8 +482,8 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
             <Globe className="w-5 h-5 text-blue-500" />
             IP Address Safety Directory
           </h3>
-          <button 
-            onClick={handleClose} 
+          <button
+            onClick={handleClose}
             disabled={loading}
             className="text-slate-400 hover:text-white hover:bg-slate-800 p-1.5 rounded-lg transition cursor-pointer"
           >
@@ -604,8 +547,8 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
           {/* Validation Header Summary */}
           {checkRan && !loading && (
             <div className={`p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-4 ${
-              isAllSafe 
-                ? 'bg-emerald-950/20 border-emerald-500/20 text-emerald-350' 
+              isAllSafe
+                ? 'bg-emerald-950/20 border-emerald-500/20 text-emerald-350'
                 : 'bg-rose-950/20 border-rose-500/20 text-rose-350'
             }`}>
               <div className="flex items-start gap-3">
@@ -618,8 +561,8 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
                   <h4 className="font-bold text-base text-white flex flex-wrap items-center gap-2">
                     {isAllSafe ? 'Safe to Use (Permission Allowed)' : 'Unsafe / Location Mismatch (Access Denied)'}
                     <span className={`px-2 py-0.5 text-xs font-bold rounded-md border uppercase tracking-wider ${
-                      safetyScore >= 80 
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' 
+                      safetyScore >= 80
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30'
                         : safetyScore >= 50
                           ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                           : 'bg-rose-500/20 text-rose-300 border-rose-500/30'
@@ -628,8 +571,8 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
                     </span>
                   </h4>
                   <p className="text-xs mt-1 text-slate-400 leading-relaxed">
-                    Tested across {successfulSources.length}/{totalSources} active databases. 
-                    {isAllSafe 
+                    Tested across {successfulSources.length}/{totalSources} active databases.
+                    {isAllSafe
                       ? ' All sources verified the IP location as UK and detected no active proxy, VPN, or hosting servers.'
                       : ' Failed validation. Please check country mismatches or active VPN/Proxy flags below.'
                     }
@@ -640,15 +583,15 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
               {/* Badging */}
               <div className="shrink-0 flex gap-2">
                 <span className={`px-3 py-1.5 rounded-lg text-xs font-bold border uppercase tracking-wider ${
-                  isGeoSafe 
-                    ? 'bg-emerald-600/10 text-emerald-400 border-emerald-500/20' 
+                  isGeoSafe
+                    ? 'bg-emerald-600/10 text-emerald-400 border-emerald-500/20'
                     : 'bg-rose-600/10 text-rose-400 border-rose-500/20'
                 }`}>
                   Location: {isGeoSafe ? 'UK Verified' : 'Non-UK / Mixed'}
                 </span>
                 <span className={`px-3 py-1.5 rounded-lg text-xs font-bold border uppercase tracking-wider ${
-                  isSecuritySafe 
-                    ? 'bg-emerald-600/10 text-emerald-400 border-emerald-500/20' 
+                  isSecuritySafe
+                    ? 'bg-emerald-600/10 text-emerald-400 border-emerald-500/20'
                     : 'bg-rose-600/10 text-rose-400 border-rose-500/20'
                 }`}>
                   Security: {isSecuritySafe ? 'No Proxy/VPN' : 'Proxy/VPN Flagged'}
@@ -663,12 +606,10 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
               {[...Array(6)].map((_, i) => (
                 <div key={i} className="p-4 rounded-xl border border-slate-800 bg-slate-950/10 animate-pulse flex flex-col justify-between h-[120px]">
                   <div>
-                    {/* Header */}
                     <div className="flex justify-between items-center mb-3.5">
                       <div className="w-24 h-3.5 bg-slate-800/50 rounded-md" />
                       <div className="w-12 h-4 bg-slate-800/35 rounded-md" />
                     </div>
-                    {/* Details */}
                     <div className="space-y-2">
                       <div className="flex justify-between">
                         <div className="w-12 h-2 bg-slate-800/25 rounded" />
@@ -696,21 +637,21 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
                 const isUK = result.success && (result.countryCode?.toUpperCase() === 'GB' || result.countryCode?.toUpperCase() === 'UK');
                 return (
                   <div key={sourceName} className={`p-4 rounded-xl border bg-slate-950/20 flex flex-col justify-between ${
-                    !result.success 
-                      ? 'border-slate-800 opacity-60' 
-                      : (isUK && !result.isProxyOrVpn) 
-                        ? 'border-emerald-500/15 hover:border-emerald-500/30' 
+                    !result.success
+                      ? 'border-slate-800 opacity-60'
+                      : (isUK && !result.isProxyOrVpn)
+                        ? 'border-emerald-500/15 hover:border-emerald-500/30'
                         : 'border-rose-500/15 hover:border-rose-500/30'
                   } transition-all duration-200`}>
-                    
+
                     <div>
                       {/* Source Title & Header Status */}
                       <div className="flex justify-between items-center mb-3">
                         <span className="font-bold text-slate-200 text-xs">{sourceName}</span>
                         {result.success ? (
                           <span className={`px-2 py-0.5 rounded text-[10px] font-bold border uppercase tracking-wider ${
-                            (isUK && !result.isProxyOrVpn) 
-                              ? 'bg-emerald-600/10 text-emerald-400 border-emerald-500/20' 
+                            (isUK && !result.isProxyOrVpn)
+                              ? 'bg-emerald-600/10 text-emerald-400 border-emerald-500/20'
                               : 'bg-rose-600/10 text-rose-400 border-rose-500/20'
                           }`}>
                             {isUK ? 'UK' : result.countryCode || 'Non-UK'}
@@ -735,7 +676,7 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
                               {result.isp || 'N/A'}
                             </strong>
                           </p>
-                          
+
                           {/* Proxy / VPN flag info */}
                           {result.isProxyOrVpn !== undefined && (
                             <p className="flex justify-between">
@@ -745,13 +686,13 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
                               </strong>
                             </p>
                           )}
-                          
+
                           {/* Criminal IP risk percentage */}
-                          {sourceName === 'CriminalIP.io' && result.rawData?.score && (
+                          {sourceName === 'CriminalIP.io' && result.score?.inbound !== undefined && (
                             <p className="flex justify-between border-t border-slate-900/50 pt-1.5 mt-1.5">
                               <span>API Risk Rating:</span>
-                              <strong className={result.rawData.score.inbound > 2 ? 'text-rose-400 font-bold' : 'text-emerald-400 font-semibold'}>
-                                {result.rawData.score.inbound * 20}% Risk ({result.rawData.score.inbound}/5)
+                              <strong className={result.score.inbound > 2 ? 'text-rose-400 font-bold' : 'text-emerald-400 font-semibold'}>
+                                {result.score.inbound * 20}% Risk ({result.score.inbound}/5)
                               </strong>
                             </p>
                           )}
@@ -803,27 +744,6 @@ export const IPCheckerModal: React.FC<IPCheckerModalProps> = ({ isOpen, onClose,
             Close
           </button>
         </div>
-
-        <style dangerouslySetInnerHTML={{ __html: `
-          .custom-scrollbar::-webkit-scrollbar {
-            width: 5px;
-            height: 5px;
-          }
-          .custom-scrollbar::-webkit-scrollbar-track {
-            background: transparent;
-          }
-          .custom-scrollbar::-webkit-scrollbar-thumb {
-            background: transparent;
-            border-radius: 9999px;
-            transition: background 0.2s ease;
-          }
-          .custom-scrollbar:hover::-webkit-scrollbar-thumb {
-            background: rgba(148, 163, 184, 0.2);
-          }
-          .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-            background: rgba(148, 163, 184, 0.35);
-          }
-        `}} />
       </div>
     </div>,
     document.body

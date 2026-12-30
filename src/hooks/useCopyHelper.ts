@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useCallback } from 'react';
 import { RecordItem, Profile } from '@/types';
+import { stripSaleSuffix } from '@/utils/constants';
 
 interface UseCopyHelperOptions {
   showToast: (type: 'success' | 'error', text: string) => void;
@@ -119,7 +120,7 @@ export const useCopyHelper = ({ showToast, todayUserRecords, profile, codenameIn
     const separator = `-----------------------`;
 
     const lines = todayUserRecords.map(r => {
-      const cleanName = r.file_name.replace(/ \[(SOLD|UNSOLD)\]$/, '');
+      const cleanName = stripSaleSuffix(r.file_name);
       return `${cleanName} ${r.branch_name} ${r.file_type}`;
     });
 

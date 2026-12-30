@@ -3,8 +3,8 @@
  * Used in both Navbar.tsx and login/page.tsx to eliminate code duplication.
  */
 
-const GITHUB_RELEASES_URL = "https://api.github.com/repos/kamrulislam2/quotes-and-sales-tracker/releases/latest";
-const GITHUB_RELEASES_FALLBACK = "https://github.com/kamrulislam2/quotes-and-sales-tracker/releases/latest";
+const GITHUB_RELEASES_URL = "https://api.github.com/repos/kamru1i/quotes-and-sales-tracker/releases/latest";
+const GITHUB_RELEASES_FALLBACK = "https://github.com/kamru1i/quotes-and-sales-tracker/releases/latest";
 
 interface ReleaseAsset {
   name: string;
@@ -37,13 +37,9 @@ export const downloadLatestRelease = async (platform: DownloadPlatform): Promise
       if (intelAsset) downloadUrl = intelAsset.browser_download_url;
     }
 
-    if (downloadUrl) {
-      window.open(downloadUrl, '_blank');
-    } else {
-      window.open(GITHUB_RELEASES_FALLBACK, '_blank');
-    }
+    window.open(downloadUrl || GITHUB_RELEASES_FALLBACK, '_blank', 'noopener,noreferrer');
   } catch (err) {
     console.error("Failed to fetch latest download link:", err);
-    window.open(GITHUB_RELEASES_FALLBACK, '_blank');
+    window.open(GITHUB_RELEASES_FALLBACK, '_blank', 'noopener,noreferrer');
   }
 };

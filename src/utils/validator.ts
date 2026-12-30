@@ -1,7 +1,11 @@
+import { ALL_FILE_TYPES } from '@/utils/constants';
+
 interface ValidationResult {
   isValid: boolean;
   errors: string[];
 }
+
+const VALID_FILE_TYPE_SET = new Set<string>(ALL_FILE_TYPES);
 
 export const validator = {
   // Validate record form submission
@@ -24,24 +28,8 @@ export const validator = {
     }
     if (!data.file_type) {
       errors.push('Please select a file category/type.');
-    } else {
-      const validTypes = [
-        'Quote',
-        'Requote',
-        'Requote Van',
-        'Requote Bike',
-        'Review',
-        'Review Van',
-        'Review Bike',
-        'Individual Review',
-        'Other Site',
-        'Van',
-        'Bike',
-        'Sale'
-      ];
-      if (!validTypes.includes(data.file_type)) {
-        errors.push('Invalid file type selected.');
-      }
+    } else if (!VALID_FILE_TYPE_SET.has(data.file_type)) {
+      errors.push('Invalid file type selected.');
     }
 
     return {
